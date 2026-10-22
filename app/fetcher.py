@@ -59,6 +59,19 @@ def _is_bot_gate(text: str) -> bool:
     return bool(_BOT_GATE_RE.search(sample))
 
 
+# NCBI embeds this comment when the publisher forbids full-text XML download;
+# the response then contains only <front> (metadata + abstract), no <body>.
+_PMC_RESTRICTION_MARKER = "does not allow downloading of the full text in xml form"
+
+
+def _is_abstract_only_pmc(xml_text: str) -> bool:
+    """True when a PMC efetch response carries front matter only."""
+    lowered = xml_text.lower()
+    if _PMC_RESTRICTION_MARKER in lowered:
+        return True
+    return "<body" not in lowered
+
+
 _client: httpx.AsyncClient | None = None
 
 
@@ -119,6 +132,13 @@ async def _fetch_pmc_body(paper: Paper) -> tuple[str, str] | None:
         if not xml_text.strip():
             return None
         if _is_bot_gate(xml_text):
+            return None
+        if _is_abstract_only_pmc(xml_text):
+            log.info(
+                "pmc efetch abstract-only paper=%s pmcid=%s; trying fallbacks",
+                paper.external_id,
+                paper.pmcid,
+            )
             return None
         text = _strip_html(xml_text)
         if len(text.strip()) < 200:
