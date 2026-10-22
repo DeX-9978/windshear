@@ -218,6 +218,10 @@ class _Cancelled(Exception):
     pass
 
 
+class NoRelevantPapers(Exception):
+    """Raised when the search/rank stage yields nothing worth extracting."""
+
+
 async def _prepare_query_papers(state: RunState) -> None:
     settings = state.settings
     n = settings.search_results_per_round
@@ -226,23 +230,58 @@ async def _prepare_query_papers(state: RunState) -> None:
     await asyncio.to_thread(
         persistence.update_run_row, state.run_id, status=RunStatus.RANKING.value
     )
-    variants = await state.client.reformulate_query(
-        state.run_id, state.query, log_prompts=state.log_prompts
-    )
-    state.reformulated_query = "; ".join(variants)
-    await asyncio.to_thread(
-        persistence.update_run_row, state.run_id, reformulated_query=state.reformulated_query
-    )
-    log.info("query reformulated into %d variants: %s", len(variants), variants)
-    await state.emitter.emit(
-        "query", "reformulate", f"reformulated into {len(variants)} variants", context={"variants": variants}
-    )
 
     pool_size = n * settings.search_pool_multiplier
-    await state.emitter.emit("query", "search", f"searching PubMed (pool target {pool_size})")
-    pool = await pubmed.search_variants(variants, pool_size)
+    identifier = pubmed.identifier_term(state.query)
+    if identifier:
+        # A bare PMID/PMCID/DOI must be looked up exactly. Reformulating it makes
+        # PubMed match the literal words "PMID"/"pubmed" and bury the real paper.
+        state.reformulated_query = identifier
+        await asyncio.to_thread(
+            persistence.update_run_row,
+            state.run_id,
+            reformulated_query=state.reformulated_query,
+        )
+        log.info("query is an identifier; direct lookup term=%r", identifier)
+        await state.emitter.emit(
+            "query",
+            "identifier",
+            f"query is an identifier; looking up {identifier} directly",
+            context={"term": identifier},
+        )
+        await state.emitter.emit(
+            "query", "search", f"searching PubMed (pool target {pool_size})"
+        )
+        pool = await pubmed.search_identifier(identifier, pool_size)
+    else:
+        variants = await state.client.reformulate_query(
+            state.run_id, state.query, log_prompts=state.log_prompts
+        )
+        state.reformulated_query = "; ".join(variants)
+        await asyncio.to_thread(
+            persistence.update_run_row,
+            state.run_id,
+            reformulated_query=state.reformulated_query,
+        )
+        log.info("query reformulated into %d variants: %s", len(variants), variants)
+        await state.emitter.emit(
+            "query",
+            "reformulate",
+            f"reformulated into {len(variants)} variants",
+            context={"variants": variants},
+        )
+
+        await state.emitter.emit(
+            "query", "search", f"searching PubMed (pool target {pool_size})"
+        )
+        pool = await pubmed.search_variants(variants, pool_size)
+
     log.info("pubmed pool size=%d (target %d)", len(pool), pool_size)
     await state.emitter.emit("query", "pool", f"PubMed pool: {len(pool)} unique papers")
+    if not pool:
+        raise NoRelevantPapers(
+            f"PubMed returned no results for query {state.query!r}"
+        )
 
     target = n + 2
     selected = await rank_papers(state.client, state, pool, target)
@@ -251,6 +290,11 @@ async def _prepare_query_papers(state: RunState) -> None:
         len(selected),
         [p.external_id for p in selected],
     )
+    if not selected:
+        raise NoRelevantPapers(
+            f"no relevant papers found for query {state.query!r} "
+            f"(ranker rejected all {len(pool)} candidate(s))"
+        )
     await state.emitter.emit(
         "rank",
         "selected",
