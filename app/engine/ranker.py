@@ -91,6 +91,16 @@ async def rank_papers(
         ranked.append(paper)
         if len(ranked) >= target:
             break
+    if not ranked:
+        note = str(obj.get("rejected_note") or "").strip()
+        log.warning("rank rejected every candidate: %s", note or "(no note)")
+        await state.emitter.emit(
+            "rank",
+            "warn",
+            "ranker rejected every candidate paper"
+            + (f": {note}" if note else ""),
+        )
+        return []
     if len(ranked) < target:
         log.warning(
             "rank selected only %d of %d; padding from pool order", len(ranked), target
