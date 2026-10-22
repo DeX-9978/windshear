@@ -16,7 +16,8 @@ from app.llm.chunking import rolling_chunks  # noqa: E402
 from app.engine.verify import verify_records  # noqa: E402
 from app.engine.normalize import normalize_records  # noqa: E402
 from app.domain.domains import detect  # noqa: E402
-from app.models import ExtractionContext, ExtractionField  # noqa: E402
+from app.models import ExtractionContext, ExtractionField, Paper  # noqa: E402
+from app.sources.pubmed import identifier_term  # noqa: E402
 
 
 def _ctx(fields: list[dict], multi: bool = True) -> ExtractionContext:
@@ -185,3 +186,98 @@ def test_domain_detect_virology():
 
 def test_domain_detect_generic():
     assert detect("urban planning policy outcomes") is None
+
+
+def test_identifier_term_bare_pmid():
+    assert identifier_term("42589491") == "42589491[UID]"
+
+
+def test_identifier_term_prefixed_pmid():
+    assert identifier_term("PMID: 42589491") == "42589491[UID]"
+    assert identifier_term("pmid 42589491") == "42589491[UID]"
+
+
+def test_identifier_term_pmcid():
+    assert identifier_term("PMC13466227") == "PMC13466227[PMCID]"
+    assert identifier_term("pmcid: PMC13466227") == "PMC13466227[PMCID]"
+
+
+def test_identifier_term_doi():
+    assert (
+        identifier_term("10.3390/ijms27156833") == '"10.3390/ijms27156833"[DOI]'
+    )
+    assert (
+        identifier_term("doi:10.3390/ijms27156833") == '"10.3390/ijms27156833"[DOI]'
+    )
+
+
+def test_identifier_term_rejects_keyword_query():
+    assert identifier_term("influenza hemagglutinin antigenic drift") is None
+    assert identifier_term("2024") is None
+    assert identifier_term("") is None
+
+
+def test_parse_articles_extracts_pmcid_and_doi():
+    """Ids live in PubmedData, not inside Article; cited references must not leak."""
+    import xml.etree.ElementTree as ET
+
+    from app.sources.pubmed import _parse_articles
+
+    xml = """<PubmedArticleSet><PubmedArticle>
+      <MedlineCitation><PMID>42589491</PMID>
+        <Article><ArticleTitle>Target paper</ArticleTitle>
+          <Abstract><AbstractText>Influenza A(H3N2) study.</AbstractText></Abstract>
+        </Article>
+      </MedlineCitation>
+      <PubmedData><ArticleIdList>
+        <ArticleId IdType="pubmed">42589491</ArticleId>
+        <ArticleId IdType="pmc">PMC13466227</ArticleId>
+        <ArticleId IdType="doi">10.3390/ijms27156833</ArticleId>
+      </ArticleIdList></PubmedData>
+      <ReferenceList><Reference><ArticleIdList>
+        <ArticleId IdType="pmc">PMC7097467</ArticleId>
+        <ArticleId IdType="doi">10.1038/s41572-018-0002-y</ArticleId>
+      </ArticleIdList></Reference></ReferenceList>
+    </PubmedArticle></PubmedArticleSet>"""
+    papers = _parse_articles(xml)
+    assert len(papers) == 1
+    assert papers[0].pmcid == "13466227"
+    assert papers[0].doi == "10.3390/ijms27156833"
+
+
+def test_ranker_does_not_pad_when_nothing_selected():
+    """A ranker that rejects every candidate must yield an empty selection."""
+    import asyncio
+
+    from app.engine import ranker
+
+    candidates = [
+        Paper(external_id=f"pubmed:{i}", title=f"paper {i}", abstract="a")
+        for i in range(5)
+    ]
+
+    class _FakeClient:
+        async def chat(self, *args, **kwargs):
+            return '{"selected": [], "rejected_note": "none relevant"}'
+
+    class _FakeEmitter:
+        def __init__(self):
+            self.events = []
+
+        async def emit(self, stage, event_type, message, **kwargs):
+            self.events.append((stage, event_type, message))
+
+    class _FakeState:
+        run_id = "test-run"
+        query = "q"
+        log_prompts = False
+        domain_knowledge = None
+        emitter = _FakeEmitter()
+
+        class context:
+            goal = "g"
+
+    state = _FakeState()
+    out = asyncio.run(ranker.rank_papers(_FakeClient(), state, candidates, 3))
+    assert out == []
+    assert any(e[1] == "warn" for e in state.emitter.events)
