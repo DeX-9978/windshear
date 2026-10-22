@@ -153,7 +153,7 @@ async function pollRun() {
     }
     const result = await api("GET", `/api/runs/${runId}`);
     $("mon-status").textContent = "status: " + result.status;
-    if (["completed", "failed", "cancelled"].includes(result.status)) {
+    if (["completed", "partial", "failed", "cancelled"].includes(result.status)) {
       $("mon-result").textContent = JSON.stringify(result, null, 2);
       clearInterval(watchTimer);
       watchTimer = null;
