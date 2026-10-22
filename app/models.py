@@ -50,6 +50,7 @@ class RunStatus(str, Enum):
     FETCHING = "fetching"
     EXTRACTING = "extracting"
     COMPLETED = "completed"
+    PARTIAL = "partial"
     FAILED = "failed"
     CANCELLED = "cancelled"
 
@@ -103,6 +104,7 @@ class RunResult(BaseModel):
     papers: list[PaperResult] = []
     total_papers: int = 0
     total_records: int = 0
+    total_failed: int = 0
     llm_calls: int = 0
     llm_tokens: int = 0
     llm_duration_ms: int = 0
