@@ -19,7 +19,10 @@ from app.models import ExtractionContext, Paper, PaperStatus, now_iso
 from app.pipeline import persistence
 from app.pipeline.state import RunState
 
-MAX_FIX_STALLS = 2
+# Refuse further targeted_fix attempts after this many consecutive no-op fixes
+# (fix returned the exact same value as before). 1 means the FIRST identical
+# return blocks the field, so a stalled field costs at most one wasted LLM call.
+MAX_FIX_STALLS = 1
 
 log = get_logger("engine.graph")
 
@@ -56,6 +59,11 @@ def _data_hash(data) -> str:
     return hashlib.sha1(blob.encode("utf-8")).hexdigest()
 
 
+def _stalled_fields(fix_stalls: dict | None) -> list[str]:
+    """Fields whose last targeted_fix returned an identical value MAX_FIX_STALLS times."""
+    return sorted(k for k, v in (fix_stalls or {}).items() if v >= MAX_FIX_STALLS)
+
+
 def _state_summary(g: GraphState) -> dict:
     paper: Paper = g["paper"]
     critique = g.get("last_critique")
@@ -64,7 +72,7 @@ def _state_summary(g: GraphState) -> dict:
         and g.get("critiqued_hash") is not None
         and g.get("critiqued_hash") == _data_hash(g.get("extracted_data"))
     )
-    stalled = sorted(k for k, v in g.get("fix_stalls", {}).items() if v >= MAX_FIX_STALLS)
+    stalled = _stalled_fields(g.get("fix_stalls"))
     return {
         "paper_title": paper.title,
         "has_full_text": bool(paper.full_text),
@@ -90,7 +98,7 @@ def _hard_rules(g: GraphState) -> list[str]:
         rules.append("Never choose fetch: this paper's full text is already present.")
     if critique_is_current:
         rules.append("Never choose critique: the current extraction has already been critiqued.")
-    stalled = sorted(k for k, v in g.get("fix_stalls", {}).items() if v >= MAX_FIX_STALLS)
+    stalled = _stalled_fields(g.get("fix_stalls"))
     if stalled:
         rules.append(
             "Never targeted_fix these stalled fields: " + ", ".join(stalled)
@@ -466,11 +474,6 @@ async def tool_targeted_fix(g: GraphState) -> dict:
         await _emit(g, "fix", "invalid_field", f"targeted_fix for unknown field {field_name!r}", severity="warn")
         return {"pending_action": None, "fix_stalls": stalls}
 
-    stall_key = field_name
-    if stalls.get(stall_key, 0) >= MAX_FIX_STALLS:
-        await _emit(g, "fix", "stalled", f"field {field_name} is stalled; refusing further fixes", severity="warn")
-        return {"pending_action": None, "fix_stalls": stalls}
-
     data = g.get("extracted_data")
     anchor: dict | None = None
     record_index: int | None = None
@@ -479,6 +482,14 @@ async def tool_targeted_fix(g: GraphState) -> dict:
         if isinstance(raw_index, int) and not isinstance(raw_index, bool) and 0 <= raw_index < len(data):
             record_index = raw_index
         elif data:
+            await _emit(
+                g,
+                "fix",
+                "invalid_index",
+                f"targeted_fix record_index {raw_index!r} out of range for {len(data)} records; "
+                "defaulting to record 0",
+                severity="warn",
+            )
             record_index = 0
         record = data[record_index]
         anchor = {
@@ -489,6 +500,19 @@ async def tool_targeted_fix(g: GraphState) -> dict:
     elif isinstance(data, dict):
         record = data
         anchor = None
+
+    stall_key = field_name
+    if record_index is not None:
+        stall_key = f"{record_index}:{field_name}"
+    if stalls.get(stall_key, 0) >= MAX_FIX_STALLS:
+        await _emit(
+            g,
+            "fix",
+            "stalled",
+            f"field {stall_key} is stalled; refusing further fixes",
+            severity="warn",
+        )
+        return {"pending_action": None, "fix_stalls": stalls}
 
     value, raw = await extract_mod.run_targeted_fix(
         run_state.client,
@@ -513,7 +537,14 @@ async def tool_targeted_fix(g: GraphState) -> dict:
         else:
             stalls[stall_key] = 0
             g["critiqued_hash"] = None  # data changed; critique is stale
-    elif isinstance(data, dict):
+        await _emit(
+            g,
+            "fix",
+            "applied",
+            f"targeted_fix set record {record_index} {field_name}={value!r}",
+        )
+        return {"pending_action": None, "fix_stalls": stalls}
+    if isinstance(data, dict):
         old = data.get(field_name)
         data[field_name] = value
         if old == value:
