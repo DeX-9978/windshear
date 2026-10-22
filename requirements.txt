@@ -1,0 +1,8 @@
+fastapi
+uvicorn[standard]
+httpx
+pymupdf
+pydantic
+PyYAML
+langgraph
+python-multipart

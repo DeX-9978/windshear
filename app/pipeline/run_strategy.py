@@ -1,0 +1,383 @@
+from __future__ import annotations
+
+import asyncio
+import time
+
+from app.engine import graph as graph_mod
+from app.engine.ranker import rank_papers
+from app.llm.client import LLMClient
+from app.logging_setup import get_logger, set_run_id
+from app.models import (
+    ExtractionContext,
+    Paper,
+    PaperStatus,
+    RunStatus,
+    now_iso,
+)
+from app.pipeline import persistence
+from app.pipeline.state import RunState
+from app.sources import pubmed
+
+log = get_logger("pipeline.run")
+
+
+async def execute_run(state: RunState) -> None:
+    """Top-level orchestration for one run. Runs as an asyncio task."""
+    started = time.monotonic()
+    run_id = state.run_id
+    set_run_id(run_id)
+    log.info(
+        "run start run_id=%s input_type=%s dataset=%s goal=%r",
+        run_id,
+        state.input_type,
+        state.dataset_name,
+        (state.context.goal or "")[:200],
+    )
+    try:
+        await asyncio.to_thread(
+            persistence.create_run_row,
+            run_id,
+            input_type=state.input_type,
+            query=state.query,
+            context=state.context.model_dump(),
+            dataset_name=state.dataset_name,
+        )
+        await state.emitter.emit(
+            "run", "start", f"run started ({state.input_type})", context={"goal": state.context.goal}
+        )
+        await asyncio.to_thread(
+            persistence.update_run_row,
+            run_id,
+            status=RunStatus.EXTRACTING.value,
+            domain=state.domain,
+        )
+
+        if state.input_type == "query":
+            await _prepare_query_papers(state)
+        else:
+            await _validate_pdf_papers(state)
+
+        if state.cancelled:
+            raise _Cancelled()
+
+        state.result.status = RunStatus.EXTRACTING
+        await asyncio.to_thread(
+            persistence.update_run_row, run_id, status=RunStatus.EXTRACTING.value
+        )
+
+        context: ExtractionContext = state.context
+        fetch_sem = asyncio.Semaphore(state.settings.fetch_concurrency)
+        log.info("processing %d paper(s)", len(state.papers))
+        for paper in state.papers:
+            if state.cancelled:
+                raise _Cancelled()
+            if paper.ingest_error:
+                log.warning(
+                    "skipping paper=%s: ingest error %s", paper.external_id, paper.ingest_error
+                )
+                result = paper.to_result(
+                    PaperStatus.FAILED,
+                    stop_reason="ingest_error",
+                    error=paper.ingest_error,
+                )
+                state.result.papers.append(result)
+                await asyncio.to_thread(persistence.write_paper_row, run_id, result)
+                await state.emitter.emit(
+                    "ingest", "failed", f"{paper.external_id}: {paper.ingest_error}", severity="warn"
+                )
+                continue
+            status, records, error, job_steps = await graph_mod.run_paper_agent(
+                state, context, paper, fetch_sem
+            )
+            state.job_step_count = job_steps
+            result = paper.to_result(
+                PaperStatus(status),
+                stop_reason=None if status == PaperStatus.ACCEPTED.value else error,
+                records=records,
+                error=error,
+            )
+            state.result.papers.append(result)
+            await asyncio.to_thread(persistence.write_paper_row, run_id, result)
+            log.info(
+                "paper done external_id=%s status=%s records=%d error=%s",
+                paper.external_id,
+                status,
+                len(records or []),
+                error,
+            )
+            await state.emitter.emit(
+                "paper",
+                "done",
+                f"{paper.external_id}: {status} ({len(records or [])} records)",
+                paper_id=paper.external_id,
+            )
+
+        if state.cancelled:
+            raise _Cancelled()
+
+        await _write_dataset(state)
+
+        state.result.status = RunStatus.COMPLETED
+        state.result.completed_at = now_iso()
+        state.result.duration_ms = int((time.monotonic() - started) * 1000)
+        state.result.total_papers = len(state.result.papers)
+        state.result.total_records = sum(
+            len(p.records or []) for p in state.result.papers
+        )
+        usage = state.client.usage(run_id)
+        state.result.llm_calls = usage.get("calls", 0)
+        state.result.llm_tokens = usage.get("tokens", 0)
+        state.result.llm_duration_ms = usage.get("duration_ms", 0)
+        failed_calls = usage.get("failed_calls", 0)
+        await asyncio.to_thread(
+            persistence.update_run_row,
+            run_id,
+            status=RunStatus.COMPLETED.value,
+            total_papers=state.result.total_papers,
+            total_records=state.result.total_records,
+            completed_at=state.result.completed_at,
+            duration_ms=state.result.duration_ms,
+        )
+        log.info(
+            "run complete run_id=%s papers=%d records=%d llm_calls=%d failed_calls=%d "
+            "tokens=%d duration_ms=%d",
+            run_id,
+            state.result.total_papers,
+            state.result.total_records,
+            state.result.llm_calls,
+            failed_calls,
+            state.result.llm_tokens,
+            state.result.duration_ms,
+        )
+        if failed_calls:
+            log.warning(
+                "run %s finished with %d failed LLM call(s) out of %d",
+                run_id,
+                failed_calls,
+                state.result.llm_calls,
+            )
+            await state.emitter.emit(
+                "run",
+                "llm_failures",
+                f"{failed_calls} of {state.result.llm_calls} LLM call(s) failed during this run",
+                context={"failed_calls": failed_calls, "calls": state.result.llm_calls},
+                severity="warn",
+            )
+        await state.emitter.emit(
+            "run",
+            "complete",
+            f"run completed: {state.result.total_papers} papers, {state.result.total_records} records",
+        )
+    except _Cancelled:
+        state.result.status = RunStatus.CANCELLED
+        state.result.completed_at = now_iso()
+        state.result.duration_ms = int((time.monotonic() - started) * 1000)
+        state.result.total_papers = len(state.result.papers)
+        state.result.total_records = sum(len(p.records or []) for p in state.result.papers)
+        usage = state.client.usage(run_id)
+        state.result.llm_calls = usage.get("calls", 0)
+        state.result.llm_tokens = usage.get("tokens", 0)
+        state.result.llm_duration_ms = usage.get("duration_ms", 0)
+        await asyncio.to_thread(
+            persistence.update_run_row,
+            run_id,
+            status=RunStatus.CANCELLED.value,
+            completed_at=state.result.completed_at,
+            duration_ms=state.result.duration_ms,
+            total_papers=state.result.total_papers,
+            total_records=state.result.total_records,
+        )
+        await state.emitter.emit("run", "cancel", "run cancelled")
+        log.warning("run cancelled run_id=%s after %d ms", run_id, state.result.duration_ms)
+    except Exception as exc:
+        state.result.status = RunStatus.FAILED
+        state.result.error = f"{type(exc).__name__}: {exc}"
+        state.result.completed_at = now_iso()
+        state.result.duration_ms = int((time.monotonic() - started) * 1000)
+        usage = state.client.usage(run_id)
+        state.result.llm_calls = usage.get("calls", 0)
+        state.result.llm_tokens = usage.get("tokens", 0)
+        state.result.llm_duration_ms = usage.get("duration_ms", 0)
+        log.exception("run failed run_id=%s: %s", run_id, state.result.error)
+        await asyncio.to_thread(
+            persistence.update_run_row,
+            run_id,
+            status=RunStatus.FAILED.value,
+            error=state.result.error,
+            completed_at=state.result.completed_at,
+            duration_ms=state.result.duration_ms,
+        )
+        await state.emitter.emit(
+            "run", "fail", f"run failed: {state.result.error}", severity="error"
+        )
+    finally:
+        set_run_id(None)
+
+
+class _Cancelled(Exception):
+    pass
+
+
+async def _prepare_query_papers(state: RunState) -> None:
+    settings = state.settings
+    n = settings.search_results_per_round
+
+    state.result.status = RunStatus.RANKING
+    await asyncio.to_thread(
+        persistence.update_run_row, state.run_id, status=RunStatus.RANKING.value
+    )
+    variants = await state.client.reformulate_query(
+        state.run_id, state.query, log_prompts=state.log_prompts
+    )
+    state.reformulated_query = "; ".join(variants)
+    await asyncio.to_thread(
+        persistence.update_run_row, state.run_id, reformulated_query=state.reformulated_query
+    )
+    log.info("query reformulated into %d variants: %s", len(variants), variants)
+    await state.emitter.emit(
+        "query", "reformulate", f"reformulated into {len(variants)} variants", context={"variants": variants}
+    )
+
+    pool_size = n * settings.search_pool_multiplier
+    await state.emitter.emit("query", "search", f"searching PubMed (pool target {pool_size})")
+    pool = await pubmed.search_variants(variants, pool_size)
+    log.info("pubmed pool size=%d (target %d)", len(pool), pool_size)
+    await state.emitter.emit("query", "pool", f"PubMed pool: {len(pool)} unique papers")
+
+    target = n + 2
+    selected = await rank_papers(state.client, state, pool, target)
+    log.info(
+        "ranking selected %d paper(s): %s",
+        len(selected),
+        [p.external_id for p in selected],
+    )
+    await state.emitter.emit(
+        "rank",
+        "selected",
+        f"ranked {len(selected)} papers for extraction",
+        context={
+            "picks": [
+                {"external_id": p.external_id, "reason": p.triage_reason}
+                for p in selected
+            ]
+        },
+    )
+
+    state.result.status = RunStatus.FETCHING
+    await asyncio.to_thread(
+        persistence.update_run_row, state.run_id, status=RunStatus.FETCHING.value
+    )
+    sem = asyncio.Semaphore(settings.fetch_concurrency)
+
+    async def fetch_one(paper: Paper) -> Paper:
+        async with sem:
+            from app.fetcher import fetch_full_text
+
+            result = await fetch_full_text(paper)
+        if result.text:
+            paper.full_text = result.text
+            log.info(
+                "fetch ok paper=%s chars=%d via=%s",
+                paper.external_id,
+                result.char_count,
+                result.content_type,
+            )
+            await state.emitter.emit(
+                "fetch",
+                "success",
+                f"{paper.external_id}: {result.char_count} chars via {result.content_type}",
+                paper_id=paper.external_id,
+            )
+        else:
+            paper.ingest_error = result.error or "fetch failed"
+            log.warning(
+                "fetch failed paper=%s error=%s attempts=%s",
+                paper.external_id,
+                result.error,
+                result.attempts,
+            )
+            await state.emitter.emit(
+                "fetch",
+                "failure",
+                f"{paper.external_id}: {result.error}",
+                paper_id=paper.external_id,
+                severity="warn",
+            )
+        return paper
+
+    fetched = await asyncio.gather(*(fetch_one(p) for p in selected))
+
+    with_text = [p for p in fetched if p.full_text]
+    without = [p for p in fetched if not p.full_text]
+    if len(with_text) > n:
+        overflow = with_text[n:]
+        for paper in overflow:
+            paper.ingest_error = "trimmed: fetch buffer exceeded target N"
+        with_text = with_text[:n]
+        log.info("trimmed %d fetched paper(s) beyond target N=%d", len(overflow), n)
+    if len(with_text) < n and without:
+        log.warning(
+            "only %d of %d target paper(s) have full text; %d fetch(es) failed",
+            len(with_text),
+            n,
+            len(without),
+        )
+        await state.emitter.emit(
+            "fetch",
+            "backfill",
+            f"{len(with_text)} fetched; {len(without)} failed fetches could not be backfilled",
+            severity="warn",
+        )
+    state.papers = with_text
+    log.info("selected %d paper(s) for extraction", len(state.papers))
+
+
+async def _validate_pdf_papers(state: RunState) -> None:
+    for paper in state.papers:
+        if paper.ingest_error:
+            await state.emitter.emit(
+                "ingest",
+                "failed",
+                f"{paper.external_id}: {paper.ingest_error}",
+                paper_id=paper.external_id,
+                severity="warn",
+            )
+
+
+async def _write_dataset(state: RunState) -> None:
+    if not state.dataset_name:
+        return
+    from app.pipeline import dataset_store
+
+    dataset = await asyncio.to_thread(dataset_store.get_dataset, state.dataset_name)
+    if dataset is None:
+        log.warning("dataset %s no longer exists; skipping write", state.dataset_name)
+        await state.emitter.emit(
+            "dataset", "missing", f"dataset {state.dataset_name} no longer exists", severity="warn"
+        )
+        return
+
+    field_names = [f["name"] for f in dataset["fields"]]
+    rows: list[dict] = []
+    for paper in state.result.papers:
+        if paper.status != PaperStatus.ACCEPTED:
+            continue
+        for index, record in enumerate(paper.records or []):
+            row = {name: record.get(name) for name in field_names}
+            row["external_id"] = paper.external_id
+            row["title"] = paper.title
+            row["year"] = paper.year
+            row["doi"] = paper.doi
+            row["record_index"] = index
+            row["extracted_at"] = now_iso()
+            rows.append(row)
+    if not rows:
+        log.info("no accepted records to write to dataset %s", state.dataset_name)
+        await state.emitter.emit("dataset", "empty", "no accepted records to write")
+        return
+
+    written = await asyncio.to_thread(dataset_store.write_records, state.dataset_name, field_names, rows)
+    log.info("wrote %d row(s) to dataset %s", written, state.dataset_name)
+    await state.emitter.emit(
+        "dataset", "written", f"wrote {written} row(s) to {state.dataset_name}"
+    )

@@ -1,0 +1,23 @@
+name: virology
+triggers: [virus, viral, influenza, dengue, flavivirus, zika, sars-cov, coronavirus, hiv,
+           hemagglutinin, neuraminidase, serotype, antigenic, mutation, substitution, strain, pathogen]
+domain_knowledge: |
+  - Viruses are described by subtype/serotype (e.g. H3N2 influenza, DENV2 dengue) and by segment/gene/protein
+    (e.g. HA, NA, PB2, NS1 for influenza; E, prM, NS1, NS5 for flaviviruses).
+  - Protein-level variation is usually reported as an amino-acid substitution written [Ref][Position][Mut],
+    e.g. E327G = glutamate at position 327 replaced by glycine. Positions refer to the protein as numbered in
+    the paper (numbering schemes differ between strains and serotypes). Combination notations like "K156E/N158D"
+    describe multiple substitutions; each substitution is one record.
+  - Amino acids appear as single uppercase letters (A/C/D/E/F/G/H/I/K/L/M/N/P/Q/R/S/T/V/W/Y) or three-letter
+    codes; normalize to single letters.
+  - Common reported effects: altered virulence, antigenic drift / immune escape (changed recognition by
+    antibodies or sera), host-range change, drug/resistance changes, receptor-binding changes, replication
+    fitness. Effects may be stated qualitatively ("reduced neutralization by mAb 2D1") or quantitatively
+    (fold-change in titer, HAI, IC50).
+  - Antibody-related context: monoclonal antibodies (mAb) and sera target antigenic sites; mutations in or near
+    an antibody's epitope that change binding/neutralization are antigenically relevant even when the paper
+    does not use the word "antigenic".
+  - Evidence types: experimental (reverse genetics, neutralization/HAI/binding assays, animal models),
+    computational/structural, surveillance/sequencing, and reviews (secondary sources citing other studies).
+  - If a paper reports a mutation without stating an effect, keep the record with a null effect rather than
+    guessing. If the paper is about a different pathogen or has no protein-level data, it is irrelevant.
