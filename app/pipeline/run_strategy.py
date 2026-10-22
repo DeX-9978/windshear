@@ -10,6 +10,7 @@ from app.logging_setup import get_logger, set_run_id
 from app.models import (
     ExtractionContext,
     Paper,
+    PaperResult,
     PaperStatus,
     RunStatus,
     now_iso,
@@ -117,13 +118,16 @@ async def execute_run(state: RunState) -> None:
 
         await _write_dataset(state)
 
-        state.result.status = RunStatus.COMPLETED
         state.result.completed_at = now_iso()
         state.result.duration_ms = int((time.monotonic() - started) * 1000)
         state.result.total_papers = len(state.result.papers)
+        state.result.total_failed = sum(
+            1 for p in state.result.papers if p.status == PaperStatus.FAILED
+        )
         state.result.total_records = sum(
             len(p.records or []) for p in state.result.papers
         )
+        state.result.status, state.result.error = _terminal_status(state.result.papers)
         usage = state.client.usage(run_id)
         state.result.llm_calls = usage.get("calls", 0)
         state.result.llm_tokens = usage.get("tokens", 0)
@@ -132,17 +136,21 @@ async def execute_run(state: RunState) -> None:
         await asyncio.to_thread(
             persistence.update_run_row,
             run_id,
-            status=RunStatus.COMPLETED.value,
+            status=state.result.status.value,
             total_papers=state.result.total_papers,
             total_records=state.result.total_records,
+            total_failed=state.result.total_failed,
+            error=state.result.error,
             completed_at=state.result.completed_at,
             duration_ms=state.result.duration_ms,
         )
         log.info(
-            "run complete run_id=%s papers=%d records=%d llm_calls=%d failed_calls=%d "
-            "tokens=%d duration_ms=%d",
+            "run complete run_id=%s status=%s papers=%d failed=%d records=%d "
+            "llm_calls=%d failed_calls=%d tokens=%d duration_ms=%d",
             run_id,
+            state.result.status.value,
             state.result.total_papers,
+            state.result.total_failed,
             state.result.total_records,
             state.result.llm_calls,
             failed_calls,
@@ -166,7 +174,13 @@ async def execute_run(state: RunState) -> None:
         await state.emitter.emit(
             "run",
             "complete",
-            f"run completed: {state.result.total_papers} papers, {state.result.total_records} records",
+            f"run {state.result.status.value}: {state.result.total_papers} papers, "
+            f"{state.result.total_records} records"
+            + (
+                f", {state.result.total_failed} failed"
+                if state.result.total_failed
+                else ""
+            ),
         )
     except _Cancelled:
         state.result.status = RunStatus.CANCELLED
@@ -189,6 +203,37 @@ async def execute_run(state: RunState) -> None:
         )
         await state.emitter.emit("run", "cancel", "run cancelled")
         log.warning("run cancelled run_id=%s after %d ms", run_id, state.result.duration_ms)
+    except (NoRelevantPapers, AllFetchesFailed) as exc:
+        state.result.status = RunStatus.FAILED
+        state.result.error = str(exc)
+        state.result.completed_at = now_iso()
+        state.result.duration_ms = int((time.monotonic() - started) * 1000)
+        state.result.total_papers = len(state.result.papers)
+        state.result.total_failed = sum(
+            1 for p in state.result.papers if p.status == PaperStatus.FAILED
+        )
+        state.result.total_records = sum(
+            len(p.records or []) for p in state.result.papers
+        )
+        usage = state.client.usage(run_id)
+        state.result.llm_calls = usage.get("calls", 0)
+        state.result.llm_tokens = usage.get("tokens", 0)
+        state.result.llm_duration_ms = usage.get("duration_ms", 0)
+        log.warning("run produced no extractable papers run_id=%s: %s", run_id, state.result.error)
+        await asyncio.to_thread(
+            persistence.update_run_row,
+            run_id,
+            status=RunStatus.FAILED.value,
+            error=state.result.error,
+            total_papers=state.result.total_papers,
+            total_failed=state.result.total_failed,
+            total_records=state.result.total_records,
+            completed_at=state.result.completed_at,
+            duration_ms=state.result.duration_ms,
+        )
+        await state.emitter.emit(
+            "run", "fail", f"run failed: {state.result.error}", severity="error"
+        )
     except Exception as exc:
         state.result.status = RunStatus.FAILED
         state.result.error = f"{type(exc).__name__}: {exc}"
@@ -220,6 +265,35 @@ class _Cancelled(Exception):
 
 class NoRelevantPapers(Exception):
     """Raised when the search/rank stage yields nothing worth extracting."""
+
+
+class AllFetchesFailed(Exception):
+    """Raised when papers were selected but none yielded full text."""
+
+
+def _failure_summary(papers: list[PaperResult]) -> str:
+    failed = [p for p in papers if p.status == PaperStatus.FAILED]
+    shown = ", ".join(
+        f"{p.external_id} ({p.stop_reason or 'failed'})" for p in failed[:5]
+    )
+    if len(failed) > 5:
+        shown += f", +{len(failed) - 5} more"
+    return f"{len(failed)} of {len(papers)} paper(s) failed: {shown}"
+
+
+def _terminal_status(papers: list[PaperResult]) -> tuple[RunStatus, str | None]:
+    """Decide the final run status from per-paper outcomes.
+
+    A run that produced nothing must never report success, and a run that lost
+    some papers must not report a clean completion.
+    """
+    total = len(papers)
+    failed = sum(1 for p in papers if p.status == PaperStatus.FAILED)
+    if total and failed >= total:
+        return RunStatus.FAILED, _failure_summary(papers)
+    if failed:
+        return RunStatus.PARTIAL, _failure_summary(papers)
+    return RunStatus.COMPLETED, None
 
 
 async def _prepare_query_papers(state: RunState) -> None:
@@ -372,6 +446,26 @@ async def _prepare_query_papers(state: RunState) -> None:
             f"{len(with_text)} fetched; {len(without)} failed fetches could not be backfilled",
             severity="warn",
         )
+
+    # Failed fetches must leave a durable per-paper record; otherwise the only
+    # trace is a warn event and the run looks clean.
+    for paper in without:
+        result = paper.to_result(
+            PaperStatus.FAILED,
+            stop_reason="fetch_failed",
+            error=paper.ingest_error,
+        )
+        state.result.papers.append(result)
+        await asyncio.to_thread(persistence.write_paper_row, state.run_id, result)
+
+    if not with_text:
+        raise AllFetchesFailed(
+            f"all {len(fetched)} selected paper(s) failed to fetch full text: "
+            + ", ".join(
+                f"{p.external_id} ({p.ingest_error})" for p in without[:5]
+            )
+        )
+
     state.papers = with_text
     log.info("selected %d paper(s) for extraction", len(state.papers))
 
