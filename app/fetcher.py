@@ -26,6 +26,9 @@ _BOT_GATE_RE = re.compile("|".join(re.escape(m) for m in BOT_GATE_MARKERS), re.I
 _BOT_GATE_RETRIES = 5
 _BOT_GATE_DELAY_S = 2.0
 
+# 403/429/503 from these hosts are bot challenges or rate limits, not real answers.
+_RETRYABLE_STATUS = frozenset({403, 429, 503})
+
 
 class FetchResult:
     def __init__(
@@ -57,6 +60,16 @@ def _strip_html(xml_or_html: str) -> str:
 def _is_bot_gate(text: str) -> bool:
     sample = text[:4000].lower()
     return bool(_BOT_GATE_RE.search(sample))
+
+
+def _is_retryable_response(resp: httpx.Response) -> bool:
+    """True when a non-200 response is worth retrying rather than accepting."""
+    if resp.status_code in _RETRYABLE_STATUS:
+        return True
+    content_type = resp.headers.get("content-type", "")
+    if "html" in content_type.lower() or "xml" in content_type.lower() or not content_type:
+        return _is_bot_gate(resp.text)
+    return False
 
 
 # NCBI embeds this comment when the publisher forbids full-text XML download;
@@ -95,23 +108,19 @@ async def aclose() -> None:
 
 async def _get_with_bot_gate_retry(url: str) -> httpx.Response:
     client = _get_client()
-    for attempt in range(_BOT_GATE_RETRIES):
+    resp = await client.get(url)
+    for attempt in range(1, _BOT_GATE_RETRIES):
+        if not _is_retryable_response(resp):
+            return resp
+        log.warning(
+            "bot gate or retryable status url=%s attempt=%d/%d status=%d",
+            url,
+            attempt,
+            _BOT_GATE_RETRIES,
+            resp.status_code,
+        )
+        await asyncio.sleep(_BOT_GATE_DELAY_S)
         resp = await client.get(url)
-        content_type = resp.headers.get("content-type", "")
-        if "html" in content_type.lower() or "xml" in content_type.lower() or not content_type:
-            body = resp.text
-            if _is_bot_gate(body):
-                log.warning(
-                    "bot gate detected url=%s attempt=%d/%d status=%d",
-                    url,
-                    attempt + 1,
-                    _BOT_GATE_RETRIES,
-                    resp.status_code,
-                )
-                if attempt < _BOT_GATE_RETRIES - 1:
-                    await asyncio.sleep(_BOT_GATE_DELAY_S)
-                    continue
-        return resp
     return resp
 
 
@@ -148,8 +157,30 @@ async def _fetch_pmc_body(paper: Paper) -> tuple[str, str] | None:
         await client.aclose()
 
 
+async def _fetch_pmc_article_page(paper: Paper) -> tuple[str, str] | None:
+    """Step 2: PMC article HTML page — recovers publisher-restricted full text."""
+    if not paper.pmcid:
+        return None
+    url = f"https://pmc.ncbi.nlm.nih.gov/articles/PMC{paper.pmcid}/"
+    resp = await _get_with_bot_gate_retry(url)
+    if resp.status_code != 200:
+        return None
+    content_type = resp.headers.get("content-type", "")
+    if "html" not in content_type.lower() and content_type:
+        return None
+    html_text = resp.text
+    if _is_bot_gate(html_text):
+        return None
+    # The page wraps the article in <article>; fall back to the whole document.
+    match = re.search(r"(?is)<article\b[^>]*>(.*?)</article>", html_text)
+    text = _strip_html(match.group(1) if match else html_text)
+    if len(text.strip()) < 200:
+        return None
+    return text, "pmc_article_html"
+
+
 async def _fetch_europepmc_xml(paper: Paper) -> tuple[str, str] | None:
-    """Step 2: Europe PMC fullTextXML."""
+    """Step 3: Europe PMC fullTextXML."""
     if not paper.pmcid:
         return None
     url = f"https://www.ebi.ac.uk/europepmc/webservices/rest/PMC{paper.pmcid}/fullTextXML"
@@ -163,7 +194,7 @@ async def _fetch_europepmc_xml(paper: Paper) -> tuple[str, str] | None:
 
 
 async def _fetch_unpaywall(paper: Paper) -> tuple[str, str] | None:
-    """Step 3: Unpaywall by DOI — skipped when UNPAYWALL_EMAIL is empty."""
+    """Step 4: Unpaywall by DOI — skipped when UNPAYWALL_EMAIL is empty."""
     if not paper.doi or not settings.unpaywall_email:
         return None
     url = f"https://api.unpaywall.org/v2/{paper.doi}?email={settings.unpaywall_email}"
@@ -182,7 +213,7 @@ async def _fetch_unpaywall(paper: Paper) -> tuple[str, str] | None:
 
 
 async def _fetch_europepmc_pdf(paper: Paper) -> tuple[str, str] | None:
-    """Step 4: Europe PMC PDF render."""
+    """Step 5: Europe PMC PDF render."""
     if not paper.pmcid:
         return None
     url = f"https://europepmc.org/articles/{paper.pmcid}?pdf=render"
@@ -196,6 +227,16 @@ async def _fetch_pdf_bytes(url: str) -> tuple[str, str] | None:
     for attempt in range(_BOT_GATE_RETRIES):
         resp = await client.get(url)
         if resp.status_code != 200:
+            if _is_retryable_response(resp) and attempt < _BOT_GATE_RETRIES - 1:
+                log.warning(
+                    "pdf fetch retryable status url=%s attempt=%d/%d status=%d",
+                    url,
+                    attempt + 1,
+                    _BOT_GATE_RETRIES,
+                    resp.status_code,
+                )
+                await asyncio.sleep(_BOT_GATE_DELAY_S)
+                continue
             return None
         data = resp.content
         if data[:5] == b"%PDF-":
@@ -215,7 +256,7 @@ async def _fetch_pdf_bytes(url: str) -> tuple[str, str] | None:
 
 
 async def _fetch_paper_url(paper: Paper) -> tuple[str, str] | None:
-    """Step 5: whatever URL the paper record carries."""
+    """Step 6: whatever URL the paper record carries."""
     if not paper.url:
         return None
     client = _get_client()
@@ -242,6 +283,7 @@ async def _fetch_paper_url(paper: Paper) -> tuple[str, str] | None:
 
 _STEPS = [
     ("pmc_efetch", _fetch_pmc_body),
+    ("pmc_article_html", _fetch_pmc_article_page),
     ("europepmc_xml", _fetch_europepmc_xml),
     ("unpaywall", _fetch_unpaywall),
     ("europepmc_pdf", _fetch_europepmc_pdf),
@@ -250,7 +292,7 @@ _STEPS = [
 
 
 async def fetch_full_text(paper: Paper) -> FetchResult:
-    """Run the 5-step chain; first success wins."""
+    """Run the fetch chain; first success wins."""
     attempts: list[str] = []
     log.debug(
         "fetch chain start paper=%s pmcid=%s doi=%s url=%s",
