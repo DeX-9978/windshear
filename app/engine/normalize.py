@@ -8,7 +8,9 @@ from app.models import ExtractionContext
 log = get_logger("engine.normalize")
 
 NA_VALUES = {
-    "na",
+    # NOTE: bare "na" is intentionally NOT here — it collides with the
+    # influenza neuraminidase protein name (and similar domain values).
+    # "n/a" still catches the "not applicable" placeholder.
     "n/a",
     "none",
     "null",
