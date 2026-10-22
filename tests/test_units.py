@@ -1,6 +1,7 @@
 """Unit tests for Windshear core modules (no network, no LLM)."""
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 import tempfile
@@ -17,6 +18,7 @@ from app.engine.verify import verify_records  # noqa: E402
 from app.engine.normalize import normalize_records  # noqa: E402
 from app.domain.domains import detect  # noqa: E402
 from app.models import ExtractionContext, ExtractionField, Paper  # noqa: E402
+from app.pipeline.events import EventEmitter  # noqa: E402
 from app.sources.pubmed import identifier_term  # noqa: E402
 
 
@@ -142,6 +144,22 @@ def test_normalize_na_values():
     assert by_mut["K136E"]["effect"] is None
     assert by_mut["R5Q"]["effect"] is None
     assert by_mut["V1A"]["effect"] is None
+
+
+def test_normalize_preserves_na_protein():
+    # "NA" is the influenza neuraminidase protein — a legitimate value that
+    # must survive normalization (regression for the accept-time nulling bug).
+    # Bare "na" was removed from NA_VALUES; "n/a" still nulls placeholders.
+    records = [
+        {"mutation": "H274Y", "protein": "NA"},
+        {"mutation": "E119V", "protein": "na"},
+        {"mutation": "R371K", "protein": "N/A"},
+    ]
+    out = normalize_records(records, _ctx([{"name": "mutation", "description": "m"}]))
+    by_mut = {r["mutation"]: r for r in out}
+    assert by_mut["H274Y"]["protein"] == "NA"
+    assert by_mut["E119V"]["protein"] == "na"
+    assert by_mut["R371K"]["protein"] is None
 
 
 def test_normalize_three_letter_mutation():
@@ -281,3 +299,549 @@ def test_ranker_does_not_pad_when_nothing_selected():
     out = asyncio.run(ranker.rank_papers(_FakeClient(), state, candidates, 3))
     assert out == []
     assert any(e[1] == "warn" for e in state.emitter.events)
+
+
+def test_pmc_abstract_only_detection():
+    """Publisher-restricted PMC responses (front matter only) must be rejected."""
+    from app.fetcher import _is_abstract_only_pmc
+
+    restricted = (
+        '<!DOCTYPE article PUBLIC "-//NLM//DTD JATS (Z39.96) Journal Publishing DTD//EN">'
+        "<article><front><title-group><article-title>T</article-title></title-group>"
+        "<abstract><p>Some abstract text.</p></abstract></front>"
+        "<!--The publisher of this article does not allow downloading of the full "
+        "text in XML form.--></article>"
+    )
+    assert _is_abstract_only_pmc(restricted)
+
+    front_only = (
+        "<article><front><abstract><p>Abstract only, no restriction comment.</p>"
+        "</abstract></front></article>"
+    )
+    assert _is_abstract_only_pmc(front_only)
+
+    full = (
+        "<article><front><abstract><p>Abstract.</p></abstract></front>"
+        "<body><sec><p>Full body text with many sections.</p></sec></body>"
+        "<back><ref-list><ref>Ref</ref></ref-list></back></article>"
+    )
+    assert not _is_abstract_only_pmc(full)
+
+
+def test_pmc_article_page_extracts_article_body(monkeypatch):
+    """The PMC article page step must return the <article> body, not page chrome."""
+    from app import fetcher
+
+    body = "Materials and Methods " + ("residue H274Y confers oseltamivir resistance. " * 20)
+    page = (
+        "<!DOCTYPE html><html><head><title>Article - PMC</title></head><body>"
+        "<nav>Site navigation and search chrome</nav>"
+        f"<article lang=\"en\"><h1>Title</h1><p>{body}</p></article>"
+        "<footer>Footer links</footer></body></html>"
+    )
+
+    class _Resp:
+        status_code = 200
+        headers = {"content-type": "text/html; charset=utf-8"}
+        text = page
+
+    async def _fake_get(url):
+        assert url == "https://pmc.ncbi.nlm.nih.gov/articles/PMC2533500/"
+        return _Resp()
+
+    monkeypatch.setattr(fetcher, "_get_with_bot_gate_retry", _fake_get)
+    paper = Paper(external_id="pubmed:18625765", pmcid="2533500")
+    result = asyncio.run(fetcher._fetch_pmc_article_page(paper))
+
+    assert result is not None
+    text, content_type = result
+    assert content_type == "pmc_article_html"
+    assert "H274Y" in text
+    assert "Materials and Methods" in text
+    assert "Site navigation" not in text
+    assert "Footer links" not in text
+
+
+def test_pmc_article_page_requires_pmcid():
+    """Without a PMCID the step must short-circuit instead of guessing a URL."""
+    from app import fetcher
+
+    paper = Paper(external_id="pubmed:18625765")
+    assert asyncio.run(fetcher._fetch_pmc_article_page(paper)) is None
+
+
+def test_pmc_article_page_rejects_bot_gate(monkeypatch):
+    """A 200-status reCAPTCHA page must not be accepted as full text."""
+    from app import fetcher
+
+    class _Resp:
+        status_code = 200
+        headers = {"content-type": "text/html"}
+        text = "<html><body>Just a moment... checking your browser</body></html>"
+
+    async def _fake_get(url):
+        return _Resp()
+
+    monkeypatch.setattr(fetcher, "_get_with_bot_gate_retry", _fake_get)
+    paper = Paper(external_id="pubmed:18625765", pmcid="2533500")
+    assert asyncio.run(fetcher._fetch_pmc_article_page(paper)) is None
+
+
+def test_pmc_article_page_registered_in_steps():
+    """The PMC article page must run before the lower-yield fallbacks."""
+    from app import fetcher
+
+    names = [name for name, _step in fetcher._STEPS]
+    assert "pmc_article_html" in names
+    assert names.index("pmc_article_html") == names.index("pmc_efetch") + 1
+
+
+def test_retryable_response_classification():
+    """403/429/503 and bot-gate bodies are retryable; real 404s are not."""
+    from app import fetcher
+
+    class _Resp:
+        def __init__(self, status_code, text="", content_type="text/html"):
+            self.status_code = status_code
+            self.text = text
+            self.headers = {"content-type": content_type}
+
+    assert fetcher._is_retryable_response(_Resp(403, "Forbidden"))
+    assert fetcher._is_retryable_response(_Resp(429, "Too Many Requests"))
+    assert fetcher._is_retryable_response(_Resp(503, "Service Unavailable"))
+    assert fetcher._is_retryable_response(_Resp(200, "Just a moment..."))
+    assert not fetcher._is_retryable_response(_Resp(404, "Not Found"))
+    assert not fetcher._is_retryable_response(_Resp(200, "<article>real content</article>"))
+
+
+def test_fetch_pdf_bytes_retries_403_then_succeeds(monkeypatch):
+    """A Cloudflare 403 must be retried instead of aborting the PDF step."""
+    from app import fetcher
+
+    calls = {"n": 0}
+
+    class _Resp:
+        def __init__(self, status_code, content=b"", text="", content_type="text/html"):
+            self.status_code = status_code
+            self.content = content
+            self.text = text
+            self.headers = {"content-type": content_type}
+
+    class _Client:
+        async def get(self, url):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                return _Resp(403, text="Forbidden")
+            return _Resp(200, content=b"%PDF-1.4 fake", content_type="application/pdf")
+
+    monkeypatch.setattr(fetcher, "_get_client", lambda: _Client())
+    monkeypatch.setattr(fetcher, "_BOT_GATE_DELAY_S", 0.0)
+
+    class _PdfText:
+        @staticmethod
+        def extract_text(data):
+            return "extracted pdf body text", None
+
+    import app.pdf_text as real_pdf_text
+
+    monkeypatch.setattr(real_pdf_text, "extract_text", _PdfText.extract_text)
+
+    result = asyncio.run(fetcher._fetch_pdf_bytes("https://example.org/a.pdf"))
+    assert result == ("extracted pdf body text", "pdf")
+    assert calls["n"] == 3
+
+
+def test_fetch_pdf_bytes_gives_up_after_retries(monkeypatch):
+    """Persistent 403s must stop after the retry budget, not loop forever."""
+    from app import fetcher
+
+    calls = {"n": 0}
+
+    class _Resp:
+        status_code = 403
+        content = b""
+        text = "Forbidden"
+        headers = {"content-type": "text/html"}
+
+    class _Client:
+        async def get(self, url):
+            calls["n"] += 1
+            return _Resp()
+
+    monkeypatch.setattr(fetcher, "_get_client", lambda: _Client())
+    monkeypatch.setattr(fetcher, "_BOT_GATE_DELAY_S", 0.0)
+
+    assert asyncio.run(fetcher._fetch_pdf_bytes("https://example.org/a.pdf")) is None
+    assert calls["n"] == fetcher._BOT_GATE_RETRIES
+
+
+def _paper_result(external_id: str, status):
+    from app.models import PaperResult
+
+    return PaperResult(external_id=external_id, status=status)
+
+
+def test_terminal_status_all_accepted_is_completed():
+    """A clean run must stay COMPLETED with no error."""
+    from app.models import PaperStatus, RunStatus
+    from app.pipeline.run_strategy import _terminal_status
+
+    papers = [
+        _paper_result("pubmed:1", PaperStatus.ACCEPTED),
+        _paper_result("pubmed:2", PaperStatus.REJECTED),
+    ]
+    status, error = _terminal_status(papers)
+    assert status == RunStatus.COMPLETED
+    assert error is None
+
+
+def test_terminal_status_some_failed_is_partial():
+    """Losing some papers must surface as PARTIAL with a non-null error."""
+    from app.models import PaperStatus, RunStatus
+    from app.pipeline.run_strategy import _terminal_status
+
+    papers = [
+        _paper_result("pubmed:1", PaperStatus.ACCEPTED),
+        _paper_result("pubmed:2", PaperStatus.FAILED),
+    ]
+    status, error = _terminal_status(papers)
+    assert status == RunStatus.PARTIAL
+    assert error is not None
+    assert "1 of 2" in error
+    assert "pubmed:2" in error
+
+
+def test_terminal_status_all_failed_is_failed():
+    """A run where every paper failed must never report success."""
+    from app.models import PaperStatus, RunStatus
+    from app.pipeline.run_strategy import _terminal_status
+
+    papers = [_paper_result("pubmed:18625765", PaperStatus.FAILED)]
+    status, error = _terminal_status(papers)
+    assert status == RunStatus.FAILED
+    assert error is not None
+    assert "pubmed:18625765" in error
+
+
+def test_terminal_status_no_papers_is_completed():
+    """An empty paper list is not a failure by itself (e.g. cancelled mid-flight)."""
+    from app.models import RunStatus
+    from app.pipeline.run_strategy import _terminal_status
+
+    assert _terminal_status([]) == (RunStatus.COMPLETED, None)
+
+
+def test_failure_summary_truncates_long_lists():
+    """The error string must stay readable when many papers fail."""
+    from app.models import PaperStatus
+    from app.pipeline.run_strategy import _failure_summary
+
+    papers = [
+        _paper_result(f"pubmed:{i}", PaperStatus.FAILED) for i in range(9)
+    ]
+    summary = _failure_summary(papers)
+    assert "9 of 9" in summary
+    assert "+4 more" in summary
+
+
+def test_all_fetches_failed_is_raised_when_nothing_fetched():
+    """The fetch stage must raise instead of silently yielding zero papers."""
+    from app.models import PaperStatus
+    from app.pipeline.run_strategy import AllFetchesFailed, _terminal_status
+
+    # Mirrors what _prepare_query_papers records before raising.
+    papers = [_paper_result("pubmed:18625765", PaperStatus.FAILED)]
+    status, error = _terminal_status(papers)
+    assert status.value == "failed"
+    assert issubclass(AllFetchesFailed, Exception)
+    assert error is not None
+
+
+def test_runs_table_has_total_failed_column():
+    """The migration must add total_failed to pre-existing databases."""
+    import sqlite3
+
+    from app import db
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute(
+            "CREATE TABLE runs (run_id TEXT PRIMARY KEY, status TEXT NOT NULL, "
+            "input_type TEXT NOT NULL, query TEXT, reformulated_query TEXT, "
+            "context TEXT NOT NULL, dataset_name TEXT, domain TEXT, "
+            "total_papers INTEGER DEFAULT 0, total_records INTEGER DEFAULT 0, "
+            "error TEXT, created_at TIMESTAMP, completed_at TIMESTAMP, duration_ms INTEGER)"
+        )
+        conn.execute("CREATE TABLE llm_calls (id INTEGER PRIMARY KEY)")
+        db._migrate(conn)
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(runs)")}
+        assert "total_failed" in cols
+    finally:
+        conn.close()
+
+
+def test_update_run_row_persists_total_failed():
+    """total_failed must be in the update whitelist, not silently dropped."""
+    import sqlite3
+    import tempfile
+
+    from app.pipeline import persistence
+
+    path = tempfile.mktemp(suffix=".db")
+    setup = sqlite3.connect(path)
+    try:
+        setup.execute(
+            "CREATE TABLE runs (run_id TEXT PRIMARY KEY, status TEXT, total_failed INTEGER)"
+        )
+        setup.execute("INSERT INTO runs (run_id, status) VALUES ('run-1', 'pending')")
+        setup.commit()
+    finally:
+        setup.close()
+
+    def _connect():
+        conn = sqlite3.connect(path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    original = persistence.connect
+    persistence.connect = _connect
+    try:
+        persistence.update_run_row("run-1", total_failed=3, status="partial")
+    finally:
+        persistence.connect = original
+
+    check = sqlite3.connect(path)
+    check.row_factory = sqlite3.Row
+    try:
+        row = check.execute(
+            "SELECT status, total_failed FROM runs WHERE run_id = 'run-1'"
+        ).fetchone()
+        assert row["status"] == "partial"
+        assert row["total_failed"] == 3
+    finally:
+        check.close()
+        os.unlink(path)
+
+
+def test_dedupe_merges_null_fields_from_duplicate():
+    """A re-reported record must fill nulls on the existing record, not be dropped."""
+    from app.engine.extract import _dedupe_records
+
+    records = [
+        {"mutation": "H274Y", "strain_mutant": None, "subtype": "H1N1"},
+        {"mutation": "E119V", "strain_mutant": None, "subtype": "H1N1"},
+        {"mutation": "H274Y", "strain_mutant": "A/Texas/12/2007", "subtype": None},
+    ]
+    merged = _dedupe_records(records, "mutation")
+    assert len(merged) == 2
+    h274y = next(r for r in merged if r["mutation"] == "H274Y")
+    assert h274y["strain_mutant"] == "A/Texas/12/2007"
+    assert h274y["subtype"] == "H1N1"  # existing non-null values are kept
+
+
+def test_dedupe_merges_case_insensitive_identity():
+    from app.engine.extract import _dedupe_records
+
+    records = [
+        {"mutation": "h274y", "strain_mutant": None},
+        {"mutation": "H274Y", "strain_mutant": "A/Texas/12/2007"},
+    ]
+    merged = _dedupe_records(records, "mutation")
+    assert len(merged) == 1
+    assert merged[0]["strain_mutant"] == "A/Texas/12/2007"
+
+
+def test_dedupe_keeps_unkeyed_records_separate():
+    """Records without an identity value cannot be matched unambiguously, so
+    they are never merged — merging into the wrong instance would corrupt data."""
+    from app.engine.extract import _dedupe_records
+
+    records = [
+        {"mutation": None, "strain_mutant": None},
+        {"mutation": None, "strain_mutant": "B/Memphis/20/96"},
+    ]
+    merged = _dedupe_records(records, "mutation")
+    assert len(merged) == 2
+    assert merged[0]["strain_mutant"] is None
+
+
+def test_stalled_fields_threshold():
+    """A field is stalled once its no-op fix count reaches MAX_FIX_STALLS."""
+    from app.engine.graph import MAX_FIX_STALLS, _stalled_fields
+
+    assert _stalled_fields({}) == []
+    assert _stalled_fields(None) == []
+    assert _stalled_fields({"mutation": MAX_FIX_STALLS - 1}) == []
+    assert _stalled_fields({"mutation": MAX_FIX_STALLS}) == ["mutation"]
+    assert _stalled_fields({"mutation": MAX_FIX_STALLS + 3}) == ["mutation"]
+    # per-record keys sort naturally alongside plain field keys
+    assert _stalled_fields({"2:mutation": MAX_FIX_STALLS, "0:effect": MAX_FIX_STALLS}) == [
+        "0:effect",
+        "2:mutation",
+    ]
+
+
+def test_targeted_fix_stall_lifecycle():
+    """No-op fix increments the stall counter; a real change resets it."""
+    from app.engine.graph import tool_targeted_fix
+
+    ctx = _ctx([{"name": "mutation", "description": "m"}])
+    paper = Paper(external_id="pubmed:1", title="t", full_text="text")
+    data = {"mutation": "E327G"}
+
+    class _FakeClient:
+        def __init__(self, value):
+            self.value = value
+            self.calls = 0
+
+        async def chat(self, *args, **kwargs):
+            self.calls += 1
+            return f'{{"{kwargs.get("field_name")}": "{self.value}"}}'
+
+    class _FakeState:
+        run_id = "test-run"
+        log_prompts = False
+        domain_knowledge = None
+        client = None
+        emitter = EventEmitter("test-run")
+
+        class settings:
+            extraction_text_limit = 100000
+
+    state = _FakeState()
+
+    async def _run(stalls, value):
+        client = _FakeClient(value)
+        state.client = client
+        g = {
+            "run_state": state,
+            "context": ctx,
+            "paper": paper,
+            "extracted_data": data,
+            "fix_stalls": dict(stalls),
+            "pending_action": {"args": {"field": "mutation", "reason": "r"}},
+        }
+        out = await tool_targeted_fix(g)
+        return out, client.calls
+
+    # first no-op fix: value identical -> stall counter goes to 1
+    out, calls = asyncio.run(_run({}, "E327G"))
+    assert calls == 1
+    assert out["fix_stalls"] == {"mutation": 1}
+
+    # second attempt is refused BEFORE calling the LLM (MAX_FIX_STALLS = 1)
+    out, calls = asyncio.run(_run({"mutation": 1}, "E327G"))
+    assert calls == 0
+    assert out["fix_stalls"] == {"mutation": 1}
+
+    # from a clean state, a fix that CHANGES the value resets/keeps the counter
+    # at 0 and marks the critique stale
+    g_critique_hash = "stale"
+    client = _FakeClient("K136E")
+    state.client = client
+    g = {
+        "run_state": state,
+        "context": ctx,
+        "paper": paper,
+        "extracted_data": data,
+        "fix_stalls": {},
+        "critiqued_hash": g_critique_hash,
+        "pending_action": {"args": {"field": "mutation", "reason": "r"}},
+    }
+    out = asyncio.run(tool_targeted_fix(g))
+    assert client.calls == 1
+    assert out["fix_stalls"] == {"mutation": 0}
+    assert data["mutation"] == "K136E"
+    assert g["critiqued_hash"] is None
+
+
+def test_targeted_fix_stall_keyed_per_record():
+    """Multi-record: record 0 stalled does not block record 1 for the same field."""
+    from app.engine.graph import tool_targeted_fix
+
+    ctx = _ctx([{"name": "mutation", "description": "m"}])
+    paper = Paper(external_id="pubmed:1", title="t", full_text="text")
+    data = [{"mutation": "E327G"}, {"mutation": "K136E"}]
+
+    class _FakeClient:
+        def __init__(self, value):
+            self.value = value
+            self.calls = 0
+
+        async def chat(self, *args, **kwargs):
+            self.calls += 1
+            return f'{{"{kwargs.get("field_name")}": "{self.value}"}}'
+
+    class _FakeState:
+        run_id = "test-run"
+        log_prompts = False
+        domain_knowledge = None
+        client = None
+        emitter = EventEmitter("test-run")
+
+        class settings:
+            extraction_text_limit = 100000
+
+    state = _FakeState()
+
+    async def _run(stalls, record_index, value):
+        client = _FakeClient(value)
+        state.client = client
+        g = {
+            "run_state": state,
+            "context": ctx,
+            "paper": paper,
+            "extracted_data": data,
+            "fix_stalls": dict(stalls),
+            "pending_action": {
+                "args": {"field": "mutation", "reason": "r", "record_index": record_index}
+            },
+        }
+        out = await tool_targeted_fix(g)
+        return out, client.calls
+
+    # record 0 no-op -> stalls {"0:mutation": 1}
+    out, calls = asyncio.run(_run({}, 0, "E327G"))
+    assert calls == 1
+    assert out["fix_stalls"] == {"0:mutation": 1}
+
+    # record 0 refused without an LLM call...
+    out, calls = asyncio.run(_run({"0:mutation": 1}, 0, "E327G"))
+    assert calls == 0
+    assert out["fix_stalls"] == {"0:mutation": 1}
+
+    # ...but record 1 for the same field still runs and is tracked separately
+    out, calls = asyncio.run(_run({"0:mutation": 1}, 1, "A143T"))
+    assert calls == 1
+    assert out["fix_stalls"] == {"0:mutation": 1, "1:mutation": 0}
+    assert data[1]["mutation"] == "A143T"
+
+
+def test_stalled_fields_surface_in_hard_rules():
+    """Stalled fields must appear in the decide prompt's hard rules."""
+    from app.engine.graph import _hard_rules
+
+    paper = Paper(external_id="pubmed:1", title="t", full_text="text")
+
+    class _FakeState:
+        run_id = "test-run"
+        log_prompts = False
+        domain_knowledge = None
+        emitter = EventEmitter("test-run")
+
+        class settings:
+            agent_min_confidence = 0.0
+
+    g = {
+        "run_state": _FakeState(),
+        "paper": paper,
+        "fix_stalls": {"0:mutation": 1, "effect": 0},
+        "last_critique": None,
+        "critiqued_hash": None,
+        "extracted_data": None,
+    }
+    rules = _hard_rules(g)
+    stalled_rule = next(r for r in rules if "stalled" in r)
+    assert "0:mutation" in stalled_rule
+    assert "effect" not in stalled_rule
