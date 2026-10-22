@@ -94,8 +94,9 @@ def extraction_rolling_multi_user(
     parts = [
         "You are extracting from ONE SECTION of a longer paper. This paper may describe MULTIPLE "
         "distinct instances — extract ONE record per distinct instance.",
-        f"Already-found {identity_field} values (do NOT re-report unless this section adds materially "
-        f"different detail): {known}",
+        f"Already-found {identity_field} values (if this section describes one of these instances "
+        f"with MORE detail — e.g. fills a field that is null or empty — re-report that instance in "
+        f"full; otherwise do not repeat it): {known}",
         f"If this section has NO new instances, respond with exactly: NO_NEW_RECORDS",
         f"User's end goal: {context.goal}",
         "For each instance, extract these fields:",
@@ -169,12 +170,16 @@ def critique_user(
         "text, incomplete or vague answers, and any value that violates the field descriptions above.",
     ]
     if multi:
+        numbered = [
+            {"_index": i, **{k: v for k, v in r.items() if not str(k).startswith("_")}}
+            for i, r in enumerate(extracted)
+        ]
         parts.append(
-            "The extraction consists of multiple records:\n"
-            + json.dumps(extracted, ensure_ascii=False, indent=2)
+            "The extraction consists of multiple records, each labeled with its 0-based _index:\n"
+            + json.dumps(numbered, ensure_ascii=False, indent=2)
         )
         parts.append(
-            '"field_issues" must be keyed by record index as a string ("0", "2", ...); '
+            '"field_issues" must be keyed by the record\'s 0-based _index as a string ("0", "2", ...); '
             "confidence covers the whole record set."
         )
     else:
@@ -216,11 +221,17 @@ def reviewer_user(
         "or duplicated), are the values supported by the text, is anything important missing?",
     ]
     if multi:
+        numbered = [
+            {"_index": i, **{k: v for k, v in r.items() if not str(k).startswith("_")}}
+            for i, r in enumerate(records)
+        ]
         parts.append(
-            "Record set:\n" + json.dumps(records, ensure_ascii=False, indent=2)
+            "Record set, each labeled with its 0-based _index:\n"
+            + json.dumps(numbered, ensure_ascii=False, indent=2)
         )
         parts.append(
-            '"field_issues" must be keyed by record index as a string ("0", "1", ...) within this record set.'
+            '"field_issues" must be keyed by the record\'s 0-based _index as a string ("0", "1", ...) '
+            "within this record set."
         )
     else:
         parts.append(
