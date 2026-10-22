@@ -35,6 +35,7 @@ def update_run_row(run_id: str, **fields) -> None:
         "domain",
         "total_papers",
         "total_records",
+        "total_failed",
         "error",
         "completed_at",
         "duration_ms",
@@ -212,7 +213,7 @@ def list_run_rows(limit: int = 50) -> list[dict]:
     try:
         rows = conn.execute(
             "SELECT run_id, status, input_type, query, dataset_name, total_papers, "
-            "total_records, error, created_at, completed_at, duration_ms "
+            "total_records, total_failed, error, created_at, completed_at, duration_ms "
             "FROM runs ORDER BY created_at DESC LIMIT ?",
             (limit,),
         ).fetchall()
