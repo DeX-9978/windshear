@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS runs (
     domain TEXT,
     total_papers INTEGER DEFAULT 0,
     total_records INTEGER DEFAULT 0,
+    total_failed INTEGER DEFAULT 0,
     error TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     completed_at TIMESTAMP,
@@ -78,6 +79,9 @@ def connect() -> sqlite3.Connection:
 def _migrate(conn: sqlite3.Connection) -> None:
     """Add columns introduced after a database was first created."""
     wanted = {
+        "runs": {
+            "total_failed": "INTEGER DEFAULT 0",
+        },
         "llm_calls": {
             "http_status": "INTEGER",
             "attempt": "INTEGER",
