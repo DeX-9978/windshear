@@ -18,6 +18,38 @@ class NCBIError(Exception):
     pass
 
 
+# A bare number is only treated as a PMID from 6 digits up: shorter numbers are
+# far more likely to be a year or a count than a PubMed identifier.
+_PMID_PREFIXED_RE = re.compile(r"^pmid[:\s]*(\d{1,9})$", re.IGNORECASE)
+_PMID_BARE_RE = re.compile(r"^(\d{6,9})$")
+_PMCID_RE = re.compile(r"^(?:pmcid[:\s]*)?(PMC\d+)$", re.IGNORECASE)
+_DOI_RE = re.compile(r"^(?:doi[:\s]*)?(10\.\d{4,9}/\S+)$", re.IGNORECASE)
+
+
+def identifier_term(query: str) -> str | None:
+    """Return a field-tagged PubMed term when the query is a single identifier.
+
+    Bare PMIDs, PMCIDs and DOIs must be looked up exactly. Sending them through
+    query reformulation produces variants like ``PMID 42589491``, and PubMed
+    expands the word "PMID" into a match-everything term, so the real paper is
+    buried far below the result cap.
+    """
+    text = query.strip().strip('"').strip()
+    if not text:
+        return None
+    match = _DOI_RE.match(text)
+    if match:
+        doi = match.group(1).rstrip(".,;")
+        return f'"{doi}"[DOI]'
+    match = _PMCID_RE.match(text)
+    if match:
+        return f"{match.group(1).upper()}[PMCID]"
+    match = _PMID_PREFIXED_RE.match(text) or _PMID_BARE_RE.match(text)
+    if match:
+        return f"{match.group(1)}[UID]"
+    return None
+
+
 class NCBILimiter:
     """One slot per 1/rps seconds, shared across all coroutines."""
 
@@ -94,11 +126,30 @@ def _parse_authors(article: ET.Element) -> list[str]:
 
 
 def _parse_pmcid(article: ET.Element) -> str | None:
-    for aid in article.findall(".//ArticleIdList/ArticleId"):
+    """PMCID from the article's own id list, ignoring ids of cited references.
+
+    ``ArticleIdList`` also appears inside every ``Reference``, so the search is
+    scoped to the article's own ``PubmedData`` block.
+    """
+    for aid in article.findall("./PubmedData/ArticleIdList/ArticleId"):
         if (aid.get("IdType") or "") == "pmc":
             value = (aid.text or "").strip()
             if value:
                 return value.upper().removeprefix("PMC")
+    return None
+
+
+def _parse_doi(article: ET.Element) -> str | None:
+    for aid in article.findall("./PubmedData/ArticleIdList/ArticleId"):
+        if (aid.get("IdType") or "") == "doi":
+            value = (aid.text or "").strip()
+            if value:
+                return value
+    for aid in article.findall("./MedlineCitation/Article//ArticleIdList/ArticleId"):
+        if (aid.get("IdType") or "") == "doi":
+            value = (aid.text or "").strip()
+            if value:
+                return value
     return None
 
 
@@ -120,11 +171,6 @@ def _parse_articles(xml_text: str) -> list[Paper]:
             _text_of(node) for node in art.findall("Abstract/AbstractText")
         ]
         abstract = " ".join(p for p in abstract_parts if p)
-        doi = None
-        for aid in art.findall(".//ArticleIdList/ArticleId"):
-            if (aid.get("IdType") or "") == "doi":
-                doi = (aid.text or "").strip() or None
-                break
         papers.append(
             Paper(
                 external_id=f"pubmed:{pmid}",
@@ -132,9 +178,9 @@ def _parse_articles(xml_text: str) -> list[Paper]:
                 authors=_parse_authors(art),
                 year=_parse_year(art),
                 source="pubmed",
-                doi=doi,
+                doi=_parse_doi(article),
                 url=f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/",
-                pmcid=_parse_pmcid(art),
+                pmcid=_parse_pmcid(article),
                 abstract=abstract or None,
             )
         )
@@ -209,3 +255,14 @@ async def search_variants(variants: list[str], retmax: int) -> list[Paper]:
         unique.append(paper)
     log.info("pubmed dedupe: %d -> %d unique paper(s)", len(papers), len(unique))
     return unique
+
+
+async def search_identifier(term: str, retmax: int = 5) -> list[Paper]:
+    """Exact lookup for a field-tagged identifier term (see ``identifier_term``)."""
+    try:
+        papers = await search(term, retmax)
+    except Exception as exc:
+        log.error("pubmed identifier lookup failed: %s: %s", type(exc).__name__, exc)
+        raise NCBIError(f"pubmed identifier lookup failed: {type(exc).__name__}: {exc}") from exc
+    log.info("pubmed identifier lookup term=%r returned %d paper(s)", term, len(papers))
+    return papers
