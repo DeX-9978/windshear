@@ -30,10 +30,30 @@ def _dedupe_records(records: list[dict], identity_field: str) -> list[dict]:
         key = _identity_key(record, identity_field)
         if key:
             if key in seen:
+                _merge_record_fields(result, identity_field, key, record)
                 continue
             seen.add(key)
         result.append(record)
     return result
+
+
+def _merge_record_fields(
+    existing: list[dict], identity_field: str, key: str, incoming: dict
+) -> None:
+    """Fill null fields of the matching record from a re-reported duplicate.
+
+    Later chunks often carry metadata (e.g. strain names in a table) for an
+    instance an earlier chunk already recorded with nulls; dropping the
+    duplicate loses that data.
+    """
+    for record in existing:
+        if _identity_key(record, identity_field) != key:
+            continue
+        for field, value in incoming.items():
+            if field == identity_field or field.startswith("_"):
+                continue
+            if record.get(field) is None and value is not None:
+                record[field] = value
 
 
 async def run_extraction(
@@ -154,6 +174,7 @@ async def _rolling_multi(
             key = _identity_key(record, identity_field)
             if key:
                 if key in seen:
+                    _merge_record_fields(found, identity_field, key, record)
                     continue
                 seen.add(key)
             found.append(record)
