@@ -21,3 +21,27 @@ domain_knowledge: |
     computational/structural, surveillance/sequencing, and reviews (secondary sources citing other studies).
   - If a paper reports a mutation without stating an effect, keep the record with a null effect rather than
     guessing. If the paper is about a different pathogen or has no protein-level data, it is irrelevant.
+extraction_rules:
+  - >-
+    Strain naming: "A/Perth/16/2009" is ONE virus isolate (type/geographic origin/strain number/year).
+    Do not split it into separate fields or records; use the full designation as the strain value.
+  - >-
+    Clinical isolates vs engineered mutants: "A/Perth/16/2009" is a naturally occurring isolate; a
+    recombinant virus carrying an introduced mutation (e.g. "rgA/Perth/16/2009 H274Y") is an engineered
+    mutant derived from that parent. The parent isolate is the neutral/reference side; the engineered
+    mutant carrying the substitution is the mutant side.
+  - >-
+    When a mutation is characterized by comparing a parent virus and a mutant virus, the parent's strain
+    is the strain for the neutral (reference) amino acid and the mutant's strain is the strain for the
+    substituted amino acid. If both sides share one strain background, report that strain for both.
+  - >-
+    Protein names may appear as gene segments ("segment 4"), long names ("hemagglutinin"), or aliases;
+    map them to the canonical short form (HA, NA, M1, M2, NS1, NS2, NP, PA, PB1, PB2) rather than
+    leaving the protein field null.
+  - >-
+    Mutations cited from other studies (e.g. "as previously reported [12]") are secondary evidence;
+    keep them only if the goal asks for cited mutations, and note the provenance when a free-text
+    field exists.
+  - >-
+    Year values attached to a strain designation (e.g. /2009) belong to that strain, not to a separate
+    year field, unless the paper reports the year of isolation separately.

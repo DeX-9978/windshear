@@ -39,6 +39,7 @@ class RunState:
         self.job_step_count = 0
         self.domain: str | None = None
         self.domain_knowledge: str | None = None
+        self.domain_extraction_rules: list[str] = []
         self.reformulated_query: str | None = None
         self.result = RunResult(
             run_id=run_id,

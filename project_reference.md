@@ -168,7 +168,8 @@ class ExtractionContext(BaseModel):
     multi_record: bool = True      # one record per instance (e.g. mutation) vs one per paper
 
 class RunStatus(str, Enum):
-    PENDING, RANKING, FETCHING, EXTRACTING, COMPLETED, FAILED, CANCELLED
+    PENDING, RANKING, FETCHING, EXTRACTING, COMPLETED, PARTIAL, FAILED, CANCELLED
+    # PARTIAL = finished, but some papers failed fetch/extraction (see total_failed)
 
 class PaperStatus(str, Enum):
     ACCEPTED = "accepted"          # accept gate passed
@@ -210,6 +211,7 @@ class RunResult(BaseModel):
     papers: list[PaperResult]
     total_papers: int = 0
     total_records: int = 0         # records from accepted papers
+    total_failed: int = 0          # papers that ended in PaperStatus.FAILED
     llm_calls: int = 0             # live usage counters
     llm_tokens: int = 0
     llm_duration_ms: int = 0
@@ -597,7 +599,7 @@ Recursion limit = `AGENT_MAX_STEPS_PER_PAPER * 4 + 20`.
 
 **tool_critique:** skips when data unchanged since last critique (hash compare); calls critique (single/multi); stores `{critique, confidence, field_issues}`; confidence None on parse failure (never 0.0).
 
-**tool_targeted_fix:** resolves target record by `args.record_index`; anchor = record's other non-null fields; stall tracking — if the fix returns an unchanged value twice (`MAX_FIX_STALLS=2`), the field is marked stalled and further fixes on it are refused.
+**tool_targeted_fix:** resolves target record by `args.record_index`; anchor = record's other non-null fields; stall tracking — if the fix returns an unchanged value once (`MAX_FIX_STALLS=1`), the field is marked stalled and further fixes on it are refused (stall keys are `field` for single-record and `record_index:field` for multi-record, so one stalled record never blocks another).
 
 **accept_gate:** blocks accept when `AGENT_MIN_CONFIDENCE > 0` and current critique confidence < threshold → bounce back to decide with `block_reason`. Stale critique (data changed since critique) never blocks.
 

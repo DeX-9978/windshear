@@ -1,0 +1,186 @@
+{
+  "run_id": "5d66ac24bf86",
+  "status": "completed",
+  "input_type": "pdf",
+  "query": null,
+  "reformulated_query": null,
+  "context": {
+    "goal": "GOAL: Extract only amino-acid substitutions that were characterized in this paper (mutations merely cited from other studies are out of scope) in Influenza viruses (all subtypes), with protein, host, phenotypic effect direction (neutral/negative amino acids), associated strains and years, interaction type, and a concise effect summary.\nINTENT: Build a structured dataset of Influenza mutations with phenotypic context (harmless vs harmful amino acid at each position) and strain provenance.\nRECORD: One record per (mutation and strain pair) instance in an Influenza virus, together with the biological context (protein, subtype, host, effect, strains) it was reported in.  When a mutation is reported for multiple strains, emit one record per pair, duplicating the mutation fields.\nSCOPE: Influenza viruses; All subtypes/serotypes; All viral proteins\nEVIDENCE STANDARD: Any evidence types in scope; reviews and computational/structural studies flagged as secondary evidence\nSCENARIOS (apply these rules):\n- Protein named only as a gene segment, non-standard alias, or implied by context (e.g. 'segment 4', 'hemagglutinin') -> accept the record (Map to canonical short form (HA, NA, M1, M2, NS1, NS2, NP, PA, PB1, PB2); do not leave Protein null.)\n- Mutation string required non-trivial normalization (spacing, arrows, table formatting) so it does not appear verbatim in text -> keep but flag as lower confidence (Keep the normalized record but flag it, since exact-text verification cannot confirm it.)\n- Mutation occurs in a protein outside the allowed list (e.g. PB1-F2, uncanonicalized ORF) -> keep but flag as lower confidence (Keep with closest canonical protein if applicable; otherwise flag for review.)\n- Mutation reported but no neutral/negative amino-acid pair or strain metadata given -> accept the record, leaving unstated fields null (Keep the record; leave Neutral_AA, Negative_AA and strain fields null rather than guessing.)\n- Mutation with multiple reported strains, select the most relevant strain in context to its mutation.\n- Paper is a review citing other studies' mutations -> keep but flag as lower confidence (Secondary evidence; flag it.)\n- Paper is about a different virus or has no protein-level data -> reject / do not create a record (Skip; do not fabricate records.)",
+    "fields": [
+      {
+        "name": "mutation",
+        "description": "Amino-acid substitution as [RefAA][Position][MutAA], e.g. E327G. No protein or gene prefix. Must match regex ^[A-Z]\\d+[A-Z]$."
+      },
+      {
+        "name": "protein",
+        "description": "Viral protein carrying the mutation. Must be exactly one of: HA, NA, M1, M2, NS1, NS2, NP, PA, PB1, PB2."
+      },
+      {
+        "name": "Subtype",
+        "description": "Virus subtype or serotype exactly as reported in the article, e.g. H3N2, H9N2, B/Victoria."
+      },
+      {
+        "name": "Host",
+        "description": "Natural host of the virus isolate in which the mutation was observed, selected, or experimentally tested, e.g. Human, Avian, Swine, Equine, Canine. Do not use laboratory cell lines or animal models. Multiple hosts must be separated with '/'."
+      },
+      {
+        "name": "Neutral_AA",
+        "description": "Single-letter amino acid corresponding to a neutral phenotypic effect according to the article. Must match regex ^[A-Z]$."
+      },
+      {
+        "name": "Negative_AA",
+        "description": "Single-letter amino acid corresponding to a negative phenotypic effect according to the article. Must match regex ^[A-Z]$."
+      },
+      {
+        "name": "Effects",
+        "description": "Effects explicitly stated or clearly demonstrated in the article. Must be exactly one of: Antigenic Drift, Virulence, Host Specificity Shift, Mild Drug Resistance, Strong Drug Resistance, Other."
+      },
+      {
+        "name": "Interaction",
+        "description": "Type of interaction involving the mutation studied or described in the article. Must be exactly one of: none, antibody, hostProtein, drug, nucleic_acids, other."
+      },
+      {
+        "name": "Comments",
+        "description": "One or two concise sentences summarizing the effects of the specific mutation."
+      },
+      {
+        "name": "strain_neutral",
+        "description": "Name of the strain carrying the wildtype (neutral) amino acid of the mutation, exactly as written in the article, e.g. A/Puerto Rico/8/1934."
+      },
+      {
+        "name": "strain_mutant",
+        "description": "Name of the strain explicitly stated in the article as carrying the mutant amino acid at the relevant position, exactly as written in the article, e.g. A/duck/Hong Kong/301/1978."
+      },
+      {
+        "name": "strain_neutral_year",
+        "description": "Year in which the reference strain carrying the neutral amino acid was collected. Digits only."
+      },
+      {
+        "name": "strain_mutant_year",
+        "description": "Year in which the mutant strain was collected. Digits only."
+      },
+      {
+        "name": "Evidence",
+        "description": "Verbatim sentence copied exactly from the paper supporting this record. Never paraphrase."
+      }
+    ],
+    "multi_record": true,
+    "identity_fields": [
+      "mutation",
+      "protein",
+      "Subtype",
+      "strain_mutant"
+    ]
+  },
+  "dataset_name": "planb_pdf",
+  "domain": null,
+  "papers": [
+    {
+      "external_id": "pdf:118d2929e25c",
+      "title": "doi:10.1128/AAC.00555-08",
+      "authors": [],
+      "year": null,
+      "source": "pdf",
+      "doi": null,
+      "url": null,
+      "status": "accepted",
+      "stop_reason": null,
+      "records": [
+        {
+          "mutation": "H274Y",
+          "protein": "NA",
+          "Subtype": "H1N1",
+          "Host": "Human",
+          "Neutral_AA": "H",
+          "Negative_AA": "Y",
+          "Effects": "Strong Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Established molecular marker of oseltamivir resistance in N1; detected in six A(H1N1) viruses and rising in frequency in the 2007-2008 season.",
+          "strain_neutral": "A/Texas/36/91",
+          "strain_mutant": "A/Texas/36/91 H274Y mutant",
+          "strain_neutral_year": null,
+          "strain_mutant_year": null,
+          "Evidence": "The panel included B/Memphis/20/96 and its R152K mutant; B/Rochester/2/2001 and its D198N mutant; A/Texas/36/91 (H1N1) and its H274Y mutant;",
+          "_chunk_index": 0,
+          "record_id": "r1",
+          "_reviewer_verdict": "accept",
+          "_reviewer_note": "A/Texas/36/91 and its H274Y mutant are explicitly listed in Table 1 with a 246-fold oseltamivir IC50 increase, supporting all fields."
+        },
+        {
+          "mutation": "H274Y",
+          "protein": "NA",
+          "Subtype": "H1N1",
+          "Host": "Human",
+          "Neutral_AA": "H",
+          "Negative_AA": "Y",
+          "Effects": "Strong Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "H274Y confers oseltamivir resistance with elevated IC50 (258.48 nM); the drug-sensitive counterpart A/Massachusetts/6/2006 showed a 1,616-fold lower IC50.",
+          "strain_neutral": "A/Massachusetts/6/2006",
+          "strain_mutant": "A/Massachusetts/5/2007",
+          "strain_neutral_year": null,
+          "strain_mutant_year": null,
+          "Evidence": "oseltamivir-resistant A/Massachusetts/5/2007 (H1N1) virus with the mutation H274Y",
+          "_chunk_index": 1,
+          "record_id": "r2",
+          "_reviewer_verdict": "accept",
+          "_reviewer_note": "A/Massachusetts/5/2007 with H274Y and its sensitive counterpart A/Massachusetts/6/2006 are supported by Fig. 1 and Table 3 footnotes (1,616-fold difference)."
+        },
+        {
+          "mutation": "H274Y",
+          "protein": "NA",
+          "Subtype": "A(H1N1)",
+          "Host": "Human",
+          "Neutral_AA": "H",
+          "Negative_AA": "Y",
+          "Effects": "Strong Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "H274Y in the NA is an established marker of oseltamivir resistance in A(H1N1) viruses; detected in extreme outliers with IC50s up to 383 nM while remaining zanamivir sensitive.",
+          "strain_neutral": null,
+          "strain_mutant": "A/Zhejiang/Xiangshan522/2006",
+          "strain_neutral_year": null,
+          "strain_mutant_year": null,
+          "Evidence": "A/Zhejiang/Xiangshan522/2006b 131.85 31.55 2.56 0.01 E/O H274Y EU879082",
+          "_chunk_index": 2,
+          "record_id": "r3",
+          "_reviewer_verdict": "accept",
+          "_reviewer_note": "A/Zhejiang/Xiangshan522/2006 with H274Y is listed in Table 3 as an extreme oseltamivir outlier; strain fields correctly left null for the neutral side."
+        },
+        {
+          "mutation": "H274Y",
+          "protein": "NA",
+          "Subtype": "B",
+          "Host": "Human",
+          "Neutral_AA": "H",
+          "Negative_AA": "Y",
+          "Effects": "Other",
+          "Interaction": "drug",
+          "Comments": "H274Y in the NA active site of B/Michigan/20/2005 was detected as a mild oseltamivir outlier; it had not been reported previously in treated patients but was selected by peramivir.",
+          "strain_neutral": null,
+          "strain_mutant": "B/Michigan/20/2005",
+          "strain_neutral_year": null,
+          "strain_mutant_year": null,
+          "Evidence": "The mutation detected in the NA active site of B/Michigan/20/2005 was H274Y, which has not been reported previously in treated patients but was selected in the presence of an investigational NA inhibitor, peramivir (1).",
+          "_chunk_index": 3,
+          "record_id": "r4",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "Table 5 lists H274Y for B/Michigan/20/2005, but the Results text calls it 'H3Y change at position 274' (B numbering), so the mutation string is numbering-dependent; 'Other' effect is defensible since it is only a mild outlier.",
+          "_quarantine_reason": "reviewer flagged: Table 5 lists H274Y for B/Michigan/20/2005, but the Results text calls it 'H3Y change at position 274' (B numbering), so the mutation string is numbering-dependent; 'Other' effect is defensible since it is only a mild outlier."
+        }
+      ],
+      "record_count": 4,
+      "triage_reason": null,
+      "error": null
+    }
+  ],
+  "total_papers": 1,
+  "total_records": 4,
+  "total_failed": 0,
+  "llm_calls": 28,
+  "llm_tokens": 294150,
+  "llm_duration_ms": 215025,
+  "error": null,
+  "created_at": null,
+  "completed_at": "2026-10-22T16:26:29.236639+00:00",
+  "duration_ms": 216254
+}

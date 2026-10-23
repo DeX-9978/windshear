@@ -117,7 +117,9 @@ def normalize_value(value, multi_record: bool):
 
 def normalize_records(records: list[dict], context: ExtractionContext) -> list[dict]:
     """Deterministic cleanup — runs SECOND, only on records that passed verification."""
-    first_field = context.fields[0].name
+    from app.engine.extract import _identity_key
+
+    identity_fields = context.identity_field_names()
     normalized: list[dict] = []
     seen_identity: set[str] = set()
 
@@ -148,19 +150,19 @@ def normalize_records(records: list[dict], context: ExtractionContext) -> list[d
                 candidates.append(clone)
 
         for candidate in candidates:
-            identity = candidate.get(first_field)
-            if isinstance(identity, str) and identity.strip():
-                key = identity.strip().lower()
+            identity = _identity_key(candidate, identity_fields)
+            if identity is not None:
+                key = identity.lower()
                 if key in seen_identity:
                     continue
                 seen_identity.add(key)
             normalized.append(candidate)
     if len(normalized) != len(records):
         log.info(
-            "normalization %d -> %d records (deduped/split, field=%s)",
+            "normalization %d -> %d records (deduped/split, identity=%s)",
             len(records),
             len(normalized),
-            first_field,
+            "+".join(identity_fields),
         )
     else:
         log.debug("normalization kept all %d records", len(normalized))

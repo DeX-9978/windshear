@@ -24,6 +24,10 @@ from app.pipeline.state import RunState
 # return blocks the field, so a stalled field costs at most one wasted LLM call.
 MAX_FIX_STALLS = 1
 
+# Critique issue prefixes that make issues machine-actionable. Parsed into the
+# decide prompt's issue→action menu and used to suggest fix modes.
+from app.engine.graph_issues import ISSUE_PREFIXES, parse_issue_prefix  # noqa: E402
+
 log = get_logger("engine.graph")
 
 
@@ -45,6 +49,11 @@ class GraphState(TypedDict, total=False):
     done: bool
     accepted: bool
     stop_reason: str | None
+    # Approach A additions
+    last_fix_result: dict | None
+    consecutive_fix_failures: int
+    accept_blocks: int
+    repair_rounds: int
     # outputs
     final_status: str
     final_records: list[dict]
@@ -64,6 +73,94 @@ def _stalled_fields(fix_stalls: dict | None) -> list[str]:
     return sorted(k for k, v in (fix_stalls or {}).items() if v >= MAX_FIX_STALLS)
 
 
+def _actionable_issues(g: GraphState) -> list[dict]:
+    """Parse the current critique's field_issues into structured action entries.
+
+    Multi-record critiques key issues by record _index ("0", "2", ...); the key
+    may also carry the field name ("0:Host"). Single-record critiques key by
+    field name only.
+    """
+    critique = g.get("last_critique")
+    if not critique:
+        return []
+    issues: list[dict] = []
+    for key, text in (critique.get("field_issues") or {}).items():
+        op, rest = parse_issue_prefix(str(text))
+        record_index: int | None = None
+        field = str(key)
+        if ":" in str(key):
+            idx, _, fld = str(key).partition(":")
+            if idx.isdigit():
+                record_index = int(idx)
+                field = fld
+        elif str(key).isdigit():
+            record_index = int(str(key))
+            field = ""
+        issues.append(
+            {
+                "key": str(key),
+                "record_index": record_index,
+                "field": field,
+                "op": op,
+                "text": rest or str(text),
+            }
+        )
+    return issues
+
+
+def _issue_action_menu(g: GraphState) -> list[str]:
+    """Render the current critique's issues as an explicit action menu for decide."""
+    issues = _actionable_issues(g)
+    if not issues:
+        return []
+    lines: list[str] = []
+    for issue in issues:
+        if issue["op"] == "set":
+            target = f"record {issue['record_index']} " if issue["record_index"] is not None else ""
+            lines.append(
+                f"- issue {issue['key']!r} [{issue['op']}]: {issue['text'][:160]} -> "
+                f"targeted_fix mode=set field={issue['field'] or '<field>'} "
+                f"{target.strip() and 'record_index=' + str(issue['record_index'])}".rstrip()
+            )
+        elif issue["op"] == "clear":
+            target = f"record_index={issue['record_index']} " if issue["record_index"] is not None else ""
+            lines.append(
+                f"- issue {issue['key']!r} [clear]: {issue['text'][:160]} -> "
+                f"targeted_fix mode=clear field={issue['field'] or '<field>'} {target}".rstrip()
+            )
+        elif issue["op"] == "delete_record":
+            target = f"record_index={issue['record_index']}" if issue["record_index"] is not None else "<record_index>"
+            lines.append(
+                f"- issue {issue['key']!r} [delete_record]: {issue['text'][:160]} -> "
+                f"targeted_fix mode=delete_record {target}"
+            )
+        else:
+            lines.append(f"- issue {issue['key']!r} [note]: {issue['text'][:160]} (no direct fix)")
+    return lines
+
+
+def _unresolved_actionable_issues(g: GraphState) -> list[dict]:
+    """Actionable issues from the CURRENT critique that no fix has addressed since.
+
+    A fix counts as addressing an issue when its record_index+field match the
+    issue and its outcome was applied (or the issue was cleared/deleted).
+    """
+    critique = g.get("last_critique")
+    if not critique:
+        return []
+    last_fix = g.get("last_fix_result")
+    addressed: set[str] = set()
+    if last_fix and last_fix.get("outcome") in ("applied", "cleared", "deleted"):
+        addressed.add(f"{last_fix.get('record_index')}:{last_fix.get('field')}")
+    unresolved = []
+    for issue in _actionable_issues(g):
+        if issue["op"] in ("set", "clear", "delete_record"):
+            key = f"{issue['record_index']}:{issue['field']}"
+            if key not in addressed:
+                unresolved.append(issue)
+    return unresolved
+
+
 def _state_summary(g: GraphState) -> dict:
     paper: Paper = g["paper"]
     critique = g.get("last_critique")
@@ -73,17 +170,26 @@ def _state_summary(g: GraphState) -> dict:
         and g.get("critiqued_hash") == _data_hash(g.get("extracted_data"))
     )
     stalled = _stalled_fields(g.get("fix_stalls"))
-    return {
+    data = g.get("extracted_data")
+    record_count = len(data) if isinstance(data, list) else (1 if isinstance(data, dict) else 0)
+    summary = {
         "paper_title": paper.title,
         "has_full_text": bool(paper.full_text),
-        "extracted_data": g.get("extracted_data"),
+        "extracted_data": data,
         "last_critique": critique,
         "critique_is_current": critique_is_current,
         "stalled_fields": stalled,
+        "last_fix_result": g.get("last_fix_result"),
+        "consecutive_fix_failures": g.get("consecutive_fix_failures", 0),
+        "record_count": record_count,
         "step": g.get("step_count", 0),
         "max_steps": g["run_state"].settings.agent_max_steps_per_paper,
         "blocked_last_accept_reason": g.get("block_reason") if g.get("blocked") else None,
     }
+    menu = _issue_action_menu(g)
+    if menu:
+        summary["issue_action_menu"] = menu
+    return summary
 
 
 def _hard_rules(g: GraphState) -> list[str]:
@@ -103,7 +209,20 @@ def _hard_rules(g: GraphState) -> list[str]:
         rules.append(
             "Never targeted_fix these stalled fields: " + ", ".join(stalled)
         )
-    threshold = g["run_state"].settings.agent_min_confidence
+    settings = g["run_state"].settings
+    breaker = getattr(settings, "agent_max_consecutive_fix_failures", 3)
+    consecutive = g.get("consecutive_fix_failures", 0)
+    if breaker > 0 and consecutive >= breaker:
+        rules.append(
+            f"targeted_fix has failed {consecutive} consecutive times; do NOT choose "
+            "targeted_fix again — choose extract (full re-extraction) instead."
+        )
+    if critique_is_current and _unresolved_actionable_issues(g):
+        rules.append(
+            "The current critique still has unresolved [set]/[clear]/[delete_record] issues; "
+            "address them with targeted_fix (mode=set/clear/delete_record) before accepting."
+        )
+    threshold = settings.agent_min_confidence
     if threshold > 0 and critique is not None and critique.get("confidence") is not None:
         if critique["confidence"] < threshold:
             rules.append(
@@ -468,11 +587,54 @@ async def tool_targeted_fix(g: GraphState) -> dict:
     args = pending.get("args") or {}
     field_name = str(args.get("field") or "")
     reason = str(args.get("reason") or "critique flagged this field")
+    mode = str(args.get("mode") or "set").strip().lower()
+    if mode not in ("set", "clear", "delete_record"):
+        mode = "set"
     stalls: dict = dict(g.get("fix_stalls") or {})
+    consecutive_failures = g.get("consecutive_fix_failures", 0)
 
-    if not field_name or field_name not in {f.name for f in context.fields}:
-        await _emit(g, "fix", "invalid_field", f"targeted_fix for unknown field {field_name!r}", severity="warn")
-        return {"pending_action": None, "fix_stalls": stalls}
+    # Hard breaker: after N consecutive fix failures, refuse targeted_fix
+    # outright (no LLM call) and force the model to pick extract or accept.
+    breaker = getattr(run_state.settings, "agent_max_consecutive_fix_failures", 3)
+    if breaker > 0 and consecutive_failures >= breaker:
+        message = (
+            f"targeted_fix disabled after {consecutive_failures} consecutive failures; "
+            "choose extract (full re-extraction) or accept"
+        )
+        await _emit(g, "fix", "blocked", message, severity="warn")
+        return {
+            "pending_action": None,
+            "fix_stalls": stalls,
+            "consecutive_fix_failures": consecutive_failures,
+            "last_fix_result": {
+                "mode": mode,
+                "field": field_name or None,
+                "record_index": args.get("record_index"),
+                "outcome": "blocked_by_breaker",
+                "reason": message,
+            },
+        }
+
+    async def _fail(outcome: str, message: str, **extra) -> dict:
+        nonlocal consecutive_failures
+        consecutive_failures += 1
+        await _emit(g, "fix", outcome, message, severity="warn")
+        return {
+            "pending_action": None,
+            "fix_stalls": stalls,
+            "consecutive_fix_failures": consecutive_failures,
+            "last_fix_result": {
+                "mode": mode,
+                "field": field_name or None,
+                "record_index": args.get("record_index"),
+                "outcome": outcome,
+                "reason": reason,
+                **extra,
+            },
+        }
+
+    if mode in ("set", "clear") and (not field_name or field_name not in {f.name for f in context.fields}):
+        return await _fail("invalid_field", f"targeted_fix for unknown field {field_name!r}")
 
     data = g.get("extracted_data")
     anchor: dict | None = None
@@ -481,6 +643,11 @@ async def tool_targeted_fix(g: GraphState) -> dict:
         raw_index = args.get("record_index")
         if isinstance(raw_index, int) and not isinstance(raw_index, bool) and 0 <= raw_index < len(data):
             record_index = raw_index
+        elif mode == "delete_record":
+            return await _fail(
+                "invalid_index",
+                f"delete_record record_index {raw_index!r} out of range for {len(data)} records",
+            )
         elif data:
             await _emit(
                 g,
@@ -491,19 +658,85 @@ async def tool_targeted_fix(g: GraphState) -> dict:
                 severity="warn",
             )
             record_index = 0
-        record = data[record_index]
-        anchor = {
-            k: v
-            for k, v in record.items()
-            if k != field_name and v is not None and not str(k).startswith("_")
-        }
+        if record_index is not None and mode == "set":
+            record = data[record_index]
+            anchor = {
+                k: v
+                for k, v in record.items()
+                if k != field_name and v is not None and not str(k).startswith("_")
+            }
     elif isinstance(data, dict):
         record = data
         anchor = None
+    else:
+        return await _fail("no_data", "targeted_fix with no extracted data")
+
+    if mode == "delete_record":
+        if record_index is None:
+            return await _fail("invalid_index", "delete_record requires a valid record_index")
+        removed = data.pop(record_index)
+        g["critiqued_hash"] = None
+        await _emit(
+            g,
+            "fix",
+            "applied",
+            f"deleted record {record_index} ({removed.get(context.fields[0].name)!r}); "
+            f"{len(data)} record(s) remain",
+        )
+        return {
+            "pending_action": None,
+            "fix_stalls": stalls,
+            "consecutive_fix_failures": 0,
+            "last_fix_result": {
+                "mode": "delete_record",
+                "field": None,
+                "record_index": record_index,
+                "outcome": "deleted",
+                "reason": reason,
+                "deleted_record": {
+                    k: v for k, v in removed.items() if not str(k).startswith("_")
+                },
+            },
+        }
 
     stall_key = field_name
     if record_index is not None:
         stall_key = f"{record_index}:{field_name}"
+
+    if mode == "clear":
+        if isinstance(data, list) and record_index is not None:
+            old = data[record_index].get(field_name)
+            data[record_index][field_name] = None
+        else:
+            old = data.get(field_name)
+            data[field_name] = None
+        stalls[stall_key] = 0
+        g["critiqued_hash"] = None
+        await _emit(
+            g,
+            "fix",
+            "applied",
+            f"cleared {field_name}"
+            + (f" on record {record_index}" if record_index is not None else "")
+            + f" (was {old!r})",
+        )
+        return {
+            "pending_action": None,
+            "fix_stalls": stalls,
+            "consecutive_fix_failures": 0,
+            "last_fix_result": {
+                "mode": "clear",
+                "field": field_name,
+                "record_index": record_index,
+                "outcome": "cleared",
+                "old_value": old,
+                "reason": reason,
+            },
+        }
+
+    # mode == "set"
+    if isinstance(data, list) and record_index is None:
+        return await _fail("invalid_index", "targeted_fix set requires a valid record_index")
     if stalls.get(stall_key, 0) >= MAX_FIX_STALLS:
         await _emit(
             g,
@@ -512,7 +745,18 @@ async def tool_targeted_fix(g: GraphState) -> dict:
             f"field {stall_key} is stalled; refusing further fixes",
             severity="warn",
         )
-        return {"pending_action": None, "fix_stalls": stalls}
+        return {
+            "pending_action": None,
+            "fix_stalls": stalls,
+            "consecutive_fix_failures": consecutive_failures + 1,
+            "last_fix_result": {
+                "mode": "set",
+                "field": field_name,
+                "record_index": record_index,
+                "outcome": "stalled",
+                "reason": reason,
+            },
+        }
 
     value, raw = await extract_mod.run_targeted_fix(
         run_state.client,
@@ -527,44 +771,106 @@ async def tool_targeted_fix(g: GraphState) -> dict:
     )
     if value is None:
         await _emit(g, "fix", "no_value", f"targeted_fix returned no value for {field_name}")
-        return {"pending_action": None, "fix_stalls": stalls}
+        return {
+            "pending_action": None,
+            "fix_stalls": stalls,
+            "consecutive_fix_failures": consecutive_failures + 1,
+            "last_fix_result": {
+                "mode": "set",
+                "field": field_name,
+                "record_index": record_index,
+                "outcome": "no_value",
+                "reason": reason,
+            },
+        }
 
     if isinstance(data, list) and record_index is not None:
         old = data[record_index].get(field_name)
         data[record_index][field_name] = value
         if old == value:
             stalls[stall_key] = stalls.get(stall_key, 0) + 1
+            outcome = "no_change"
         else:
             stalls[stall_key] = 0
             g["critiqued_hash"] = None  # data changed; critique is stale
+            outcome = "applied"
         await _emit(
             g,
             "fix",
-            "applied",
+            "applied" if outcome == "applied" else "no_change",
             f"targeted_fix set record {record_index} {field_name}={value!r}",
         )
-        return {"pending_action": None, "fix_stalls": stalls}
+        return {
+            "pending_action": None,
+            "fix_stalls": stalls,
+            "consecutive_fix_failures": 0 if outcome == "applied" else consecutive_failures + 1,
+            "last_fix_result": {
+                "mode": "set",
+                "field": field_name,
+                "record_index": record_index,
+                "outcome": outcome,
+                "value": value,
+                "old_value": old,
+                "reason": reason,
+            },
+        }
     if isinstance(data, dict):
         old = data.get(field_name)
         data[field_name] = value
         if old == value:
             stalls[stall_key] = stalls.get(stall_key, 0) + 1
+            outcome = "no_change"
         else:
             stalls[stall_key] = 0
             g["critiqued_hash"] = None
-    await _emit(g, "fix", "applied", f"targeted_fix set {field_name}={value!r}")
-    return {"pending_action": None, "fix_stalls": stalls}
+            outcome = "applied"
+    await _emit(g, "fix", "applied" if outcome == "applied" else "no_change", f"targeted_fix set {field_name}={value!r}")
+    return {
+        "pending_action": None,
+        "fix_stalls": stalls,
+        "consecutive_fix_failures": 0 if outcome == "applied" else consecutive_failures + 1,
+        "last_fix_result": {
+            "mode": "set",
+            "field": field_name,
+            "record_index": None,
+            "outcome": outcome,
+            "value": value,
+            "old_value": old,
+            "reason": reason,
+        },
+    }
 
 
 async def accept_gate(g: GraphState) -> dict:
     run_state: RunState = g["run_state"]
-    threshold = run_state.settings.agent_min_confidence
-    if threshold <= 0:
-        return {"pending_action": None, "blocked": False}
+    settings = run_state.settings
     data = g.get("extracted_data")
     current_hash = _data_hash(data)
     critique = g.get("last_critique")
     critique_is_current = critique is not None and g.get("critiqued_hash") == current_hash
+
+    # Block accept while the current critique still has actionable issues that
+    # no fix has addressed — but only up to AGENT_MAX_ACCEPT_BLOCKS times, so
+    # the loop cannot spin forever.
+    max_blocks = getattr(settings, "agent_max_accept_blocks", 2)
+    if critique_is_current and max_blocks > 0 and g.get("accept_blocks", 0) < max_blocks:
+        unresolved = _unresolved_actionable_issues(g)
+        if unresolved:
+            reason = (
+                f"accept blocked: {len(unresolved)} unresolved actionable critique issue(s): "
+                + "; ".join(f"[{i['op']}] {i['key']}" for i in unresolved[:5])
+            )
+            await _emit(g, "agent", "accept_blocked", reason, severity="warn")
+            return {
+                "pending_action": None,
+                "blocked": True,
+                "block_reason": reason,
+                "accept_blocks": g.get("accept_blocks", 0) + 1,
+            }
+
+    threshold = settings.agent_min_confidence
+    if threshold <= 0:
+        return {"pending_action": None, "blocked": False}
     if not critique_is_current:
         return {"pending_action": None, "blocked": False}
     confidence = critique.get("confidence")
@@ -583,6 +889,12 @@ def _route_accept_gate(g: GraphState) -> str:
     if g.get("blocked"):
         return "decide"
     return "accept"
+
+
+def _route_accept(g: GraphState) -> str:
+    if g.get("done") is False and g.get("accepted") is False:
+        return "guard"
+    return END
 
 
 async def accept(g: GraphState) -> dict:
@@ -623,6 +935,74 @@ async def accept(g: GraphState) -> dict:
         }
 
     normalized = normalize_mod.normalize_records(kept, context)
+
+    # ---- Approach A: review-driven repair loop -----------------------------
+    max_repair_rounds = getattr(run_state.settings, "agent_max_repair_rounds", 1)
+    repair_rounds = g.get("repair_rounds", 0)
+    if repair_rounds < max_repair_rounds:
+        reviewed = await critique_mod.review_records(
+            run_state.client,
+            run_state,
+            paper,
+            context,
+            run_state.domain_knowledge,
+            full_text,
+            normalized,
+        )
+        flagged = [
+            r for r in reviewed
+            if r.get("_reviewer_verdict") in ("flag", "reject")
+        ]
+        if flagged:
+            repair_rounds += 1
+            await _emit(
+                g,
+                "agent",
+                "repair_round",
+                f"reviewer flagged {len(flagged)}/{len(reviewed)} record(s); routing back for "
+                f"targeted repair (round {repair_rounds}/{max_repair_rounds}) routes back to guard",
+                severity="warn",
+            )
+            # Build a synthetic critique from reviewer issues so the decide
+            # prompt's issue→action menu can drive targeted_fix calls. A
+            # reviewer issue that already carries an actionable prefix keeps
+            # it (the prefix must survive, or the issue renders as [note]
+            # and the action menu/accept gate can't see it).
+            field_issues: dict[str, str] = {}
+            for i, rec in enumerate(reviewed):
+                if rec.get("_reviewer_verdict") not in ("flag", "reject"):
+                    continue
+                issues = rec.get("_review_issues") or [
+                    f"reviewer {rec.get('_reviewer_verdict')}: {rec.get('_reviewer_note') or 'flagged'}"
+                ]
+                for issue in issues:
+                    op, rest = parse_issue_prefix(str(issue))
+                    if op != "note":
+                        field_issues[str(i)] = f"[{op}] reviewer: {rest}"
+                    else:
+                        field_issues[str(i)] = f"[note] reviewer {rec.get('_reviewer_verdict')}: {issue}"
+            return {
+                "done": False,
+                "accepted": False,
+                "repair_rounds": repair_rounds,
+                "extracted_data": reviewed,
+                "last_critique": {
+                    "confidence": None,
+                    "field_issues": field_issues,
+                    "critique": "reviewer repair pass",
+                    "confidence_source": "reviewer",
+                },
+                "critiqued_hash": _data_hash(reviewed),
+                "pending_action": None,
+            }
+        await _emit(g, "review", "done", f"reviewer stamped {len(reviewed)} record(s)")
+        return {
+            "done": True,
+            "accepted": True,
+            "final_status": PaperStatus.ACCEPTED.value,
+            "final_records": reviewed,
+        }
+    # ---- end repair loop ----------------------------------------------------
 
     reviewed = await critique_mod.review_records(
         run_state.client,
@@ -709,7 +1089,11 @@ def build_graph() -> Any:
         _route_accept_gate,
         {"accept": "accept", "decide": "decide"},
     )
-    builder.add_edge("accept", END)
+    builder.add_conditional_edges(
+        "accept",
+        _route_accept,
+        {"guard": "guard", END: END},
+    )
     builder.add_edge("force_stop", END)
     return builder.compile()
 
@@ -742,6 +1126,10 @@ async def run_paper_agent(
         "done": False,
         "accepted": False,
         "stop_reason": None,
+        "last_fix_result": None,
+        "consecutive_fix_failures": 0,
+        "accept_blocks": 0,
+        "repair_rounds": 0,
     }
     config = {"recursion_limit": run_state.settings.agent_max_steps_per_paper * 4 + 20}
     log.info(

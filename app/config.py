@@ -73,6 +73,12 @@ class Settings:
         self.agent_max_steps_per_paper = _env_int("AGENT_MAX_STEPS_PER_PAPER", 15)
         self.agent_max_job_steps = _env_int("AGENT_MAX_JOB_STEPS", 100)
         self.agent_min_confidence = _env_float("AGENT_MIN_CONFIDENCE", 0.0)
+        self.agent_max_consecutive_fix_failures = _env_int(
+            "AGENT_MAX_CONSECUTIVE_FIX_FAILURES", 3
+        )
+        self.agent_max_accept_blocks = _env_int("AGENT_MAX_ACCEPT_BLOCKS", 2)
+        self.agent_max_repair_rounds = _env_int("AGENT_MAX_REPAIR_ROUNDS", 1)
+        self.agent_strategy = os.environ.get("AGENT_STRATEGY", "plan")
         self.extraction_text_limit = _env_int("EXTRACTION_TEXT_LIMIT", 35000)
         self.extraction_chunk_size = _env_int("EXTRACTION_CHUNK_SIZE", 15000)
         self.extraction_chunk_overlap = _env_int("EXTRACTION_CHUNK_OVERLAP", 1500)

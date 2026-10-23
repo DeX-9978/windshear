@@ -16,21 +16,29 @@ PARSE_ERROR_KEY = "_parse_error"
 log = get_logger("engine.extract")
 
 
-def _identity_key(record: dict, identity_field: str) -> str | None:
-    value = record.get(identity_field)
-    if value is None:
+def _identity_key(record: dict, identity_fields: list[str]) -> str | None:
+    """Composite identity key from the configured identity fields.
+
+    Returns None when ALL identity fields are null (record is unkeyed and kept
+    as-is). A partial key (some fields null) still dedupes on the non-null part.
+    """
+    parts: list[str] = []
+    for field in identity_fields:
+        value = record.get(field)
+        parts.append("" if value is None else str(value).strip().lower())
+    if not any(parts):
         return None
-    return str(value).strip().lower()
+    return "|".join(parts)
 
 
-def _dedupe_records(records: list[dict], identity_field: str) -> list[dict]:
+def _dedupe_records(records: list[dict], identity_fields: list[str]) -> list[dict]:
     seen: set[str] = set()
     result: list[dict] = []
     for record in records:
-        key = _identity_key(record, identity_field)
+        key = _identity_key(record, identity_fields)
         if key:
             if key in seen:
-                _merge_record_fields(result, identity_field, key, record)
+                _merge_record_fields(result, identity_fields, key, record)
                 continue
             seen.add(key)
         result.append(record)
@@ -38,7 +46,7 @@ def _dedupe_records(records: list[dict], identity_field: str) -> list[dict]:
 
 
 def _merge_record_fields(
-    existing: list[dict], identity_field: str, key: str, incoming: dict
+    existing: list[dict], identity_fields: list[str], key: str, incoming: dict
 ) -> None:
     """Fill null fields of the matching record from a re-reported duplicate.
 
@@ -47,10 +55,10 @@ def _merge_record_fields(
     duplicate loses that data.
     """
     for record in existing:
-        if _identity_key(record, identity_field) != key:
+        if _identity_key(record, identity_fields) != key:
             continue
         for field, value in incoming.items():
-            if field == identity_field or field.startswith("_"):
+            if field in identity_fields or field.startswith("_"):
                 continue
             if record.get(field) is None and value is not None:
                 record[field] = value
@@ -102,9 +110,9 @@ async def run_extraction(
             log_prompts=state.log_prompts,
         )
         records = parsers.parse_json_lines(raw)
-        identity_field = context.fields[0].name
+        identity_fields = context.identity_field_names()
         before = len(records)
-        records = _dedupe_records(records, identity_field)
+        records = _dedupe_records(records, identity_fields)
         log.info(
             "extraction multi-record paper=%s parsed=%d deduped=%d",
             paper.external_id,
@@ -147,13 +155,17 @@ async def _rolling_multi(
 ) -> tuple[list[dict] | dict, str | None]:
     settings = state.settings
     chunks = rolling_chunks(text, settings.extraction_chunk_size, settings.extraction_chunk_overlap)
-    identity_field = context.fields[0].name
+    identity_fields = context.identity_field_names()
     found: list[dict] = []
     seen: set[str] = set()
     last_raw: str | None = None
     log.info("rolling multi-record extraction paper=%s chunks=%d", paper.external_id, len(chunks))
     for index, chunk in enumerate(chunks):
-        known = [r.get(identity_field) for r in found if r.get(identity_field) is not None]
+        known = [
+            _identity_key(r, identity_fields)
+            for r in found
+            if _identity_key(r, identity_fields) is not None
+        ]
         user = prompts.extraction_rolling_multi_user(context, chunk, known, feedback)
         raw = await client.chat(
             state.run_id,
@@ -171,10 +183,10 @@ async def _rolling_multi(
         records = parsers.parse_json_lines(raw)
         added = 0
         for record in records:
-            key = _identity_key(record, identity_field)
+            key = _identity_key(record, identity_fields)
             if key:
                 if key in seen:
-                    _merge_record_fields(found, identity_field, key, record)
+                    _merge_record_fields(found, identity_fields, key, record)
                     continue
                 seen.add(key)
             found.append(record)

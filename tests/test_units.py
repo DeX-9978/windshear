@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("DB_PATH", tempfile.mktemp(suffix=".db"))
 os.environ.setdefault("LOG_DIR", tempfile.mkdtemp())
 
-from app.llm.parsers import parse_json_array, parse_json_lines, parse_json_object  # noqa: E402
+from app.llm.parsers import parse_json_array, parse_json_lines, parse_json_object, parse_json_objects  # noqa: E402
 from app.llm.chunking import rolling_chunks  # noqa: E402
 from app.engine.verify import verify_records  # noqa: E402
 from app.engine.normalize import normalize_records  # noqa: E402
@@ -73,6 +73,78 @@ def test_parse_json_lines_skips_prose():
 def test_parse_json_array():
     assert parse_json_array('[1, 2, 3]') == [1, 2, 3]
     assert parse_json_array('```json\n["a"]\n```') == ["a"]
+
+
+def test_parse_json_objects_json_lines():
+    raw = '{"mutation": "H274Y", "protein": "NA"}\n{"mutation": "E119V", "protein": "NA"}\n'
+    records = parse_json_objects(raw)
+    assert [r["mutation"] for r in records] == ["H274Y", "E119V"]
+
+
+def test_parse_json_objects_concatenated_pretty():
+    raw = '{\n  "mutation": "H274Y",\n  "protein": "NA"\n}\n{\n  "mutation": "E119V"\n}'
+    records = parse_json_objects(raw)
+    assert [r["mutation"] for r in records] == ["H274Y", "E119V"]
+
+
+def test_parse_json_objects_single_object():
+    assert parse_json_objects('{"mutation": "H274Y"}') == [{"mutation": "H274Y"}]
+
+
+def test_parse_json_objects_array():
+    raw = '[{"mutation": "H274Y"}, {"mutation": "E119V"}]'
+    assert [r["mutation"] for r in parse_json_objects(raw)] == ["H274Y", "E119V"]
+
+
+def test_parse_json_objects_wrapped_records_key():
+    """A wrapped shape parses as its outer object; _parse_records unwraps it."""
+    raw = '{"records": [{"mutation": "H274Y"}, {"mutation": "E119V"}]}'
+    records = parse_json_objects(raw)
+    assert records == [{"records": [{"mutation": "H274Y"}, {"mutation": "E119V"}]}]
+
+
+def test_parse_json_objects_sentinel():
+    assert parse_json_objects("NO_NEW_RECORDS") == []
+
+
+def test_parse_json_objects_prose_wrapped():
+    raw = 'Result:\n{"mutation": "H274Y"}\nEnd of output.'
+    assert [r["mutation"] for r in parse_json_objects(raw)] == ["H274Y"]
+
+
+def test_parse_json_objects_skips_malformed_object():
+    raw = '{"mutation": "H274Y"}\n{"broken": \n{"mutation": "E119V"}'
+    assert [r["mutation"] for r in parse_json_objects(raw)] == ["H274Y", "E119V"]
+
+
+def test_parse_json_objects_nested_braces_not_double_counted():
+    raw = '{"a": {"b": 1}}\n{"c": 2}'
+    records = parse_json_objects(raw)
+    assert len(records) == 2
+    assert records[0] == {"a": {"b": 1}}
+
+
+def test_agentic_parse_records_json_lines_round1_shape():
+    """Regression: round-1 planB extract responses are JSON Lines; the old
+    parser returned only the first object per chunk (73 -> 4 records)."""
+    from app.engine.agentic_tools import _parse_records
+
+    raw = (
+        '{"mutation": "H274Y", "protein": "NA"}\n'
+        '{"mutation": "E119V", "protein": "NA"}\n'
+        '{"mutation": "D151A", "protein": "NA"}\n'
+    )
+    records = _parse_records(raw)
+    assert [r["mutation"] for r in records] == ["H274Y", "E119V", "D151A"]
+
+
+def test_agentic_parse_records_wrapped_shape_still_works():
+    from app.engine.agentic_tools import _parse_records
+
+    assert _parse_records('{"records": [{"mutation": "H274Y"}]}') == [{"mutation": "H274Y"}]
+    assert _parse_records('[{"mutation": "H274Y"}]') == [{"mutation": "H274Y"}]
+    assert _parse_records('{"mutation": "H274Y"}') == [{"mutation": "H274Y"}]
+    assert _parse_records("no json at all") == []
 
 
 def test_chunk_text_overlap():
@@ -633,7 +705,7 @@ def test_dedupe_merges_null_fields_from_duplicate():
         {"mutation": "E119V", "strain_mutant": None, "subtype": "H1N1"},
         {"mutation": "H274Y", "strain_mutant": "A/Texas/12/2007", "subtype": None},
     ]
-    merged = _dedupe_records(records, "mutation")
+    merged = _dedupe_records(records, ["mutation"])
     assert len(merged) == 2
     h274y = next(r for r in merged if r["mutation"] == "H274Y")
     assert h274y["strain_mutant"] == "A/Texas/12/2007"
@@ -647,7 +719,7 @@ def test_dedupe_merges_case_insensitive_identity():
         {"mutation": "h274y", "strain_mutant": None},
         {"mutation": "H274Y", "strain_mutant": "A/Texas/12/2007"},
     ]
-    merged = _dedupe_records(records, "mutation")
+    merged = _dedupe_records(records, ["mutation"])
     assert len(merged) == 1
     assert merged[0]["strain_mutant"] == "A/Texas/12/2007"
 
@@ -661,7 +733,7 @@ def test_dedupe_keeps_unkeyed_records_separate():
         {"mutation": None, "strain_mutant": None},
         {"mutation": None, "strain_mutant": "B/Memphis/20/96"},
     ]
-    merged = _dedupe_records(records, "mutation")
+    merged = _dedupe_records(records, ["mutation"])
     assert len(merged) == 2
     assert merged[0]["strain_mutant"] is None
 
@@ -845,3 +917,299 @@ def test_stalled_fields_surface_in_hard_rules():
     stalled_rule = next(r for r in rules if "stalled" in r)
     assert "0:mutation" in stalled_rule
     assert "effect" not in stalled_rule
+
+
+def test_targeted_fix_hard_breaker_blocks_without_llm_call():
+    """After N consecutive fix failures, targeted_fix must refuse outright
+    (no LLM call) instead of letting the model retry invalid fields."""
+    from app.engine.graph import tool_targeted_fix
+
+    ctx = _ctx([{"name": "mutation", "description": "m"}])
+    paper = Paper(external_id="pubmed:1", title="t", full_text="text")
+
+    class _FakeClient:
+        def __init__(self):
+            self.calls = 0
+
+        async def chat(self, *args, **kwargs):
+            self.calls += 1
+            return '{"mutation": "E327G"}'
+
+    class _FakeState:
+        run_id = "test-run"
+        log_prompts = False
+        domain_knowledge = None
+        emitter = EventEmitter("test-run")
+
+        class settings:
+            extraction_text_limit = 100000
+            agent_max_consecutive_fix_failures = 3
+
+    state = _FakeState()
+    client = _FakeClient()
+    state.client = client
+    g = {
+        "run_state": state,
+        "context": ctx,
+        "paper": paper,
+        "extracted_data": [{"mutation": "E327G"}],
+        "fix_stalls": {},
+        "consecutive_fix_failures": 3,
+        "pending_action": {"args": {"field": "all", "reason": "r", "record_index": 0}},
+    }
+    out = asyncio.run(tool_targeted_fix(g))
+    assert client.calls == 0
+    assert out["last_fix_result"]["outcome"] == "blocked_by_breaker"
+    assert out["consecutive_fix_failures"] == 3
+
+
+def test_targeted_fix_breaker_inactive_below_threshold():
+    """Below the breaker threshold, targeted_fix still runs (invalid field
+    fails with invalid_field, which increments the failure counter)."""
+    from app.engine.graph import tool_targeted_fix
+
+    ctx = _ctx([{"name": "mutation", "description": "m"}])
+    paper = Paper(external_id="pubmed:1", title="t", full_text="text")
+
+    class _FakeClient:
+        def __init__(self):
+            self.calls = 0
+
+        async def chat(self, *args, **kwargs):
+            self.calls += 1
+            return '{"mutation": "E327G"}'
+
+    class _FakeState:
+        run_id = "test-run"
+        log_prompts = False
+        domain_knowledge = None
+        emitter = EventEmitter("test-run")
+
+        class settings:
+            extraction_text_limit = 100000
+            agent_max_consecutive_fix_failures = 3
+
+    state = _FakeState()
+    client = _FakeClient()
+    state.client = client
+    g = {
+        "run_state": state,
+        "context": ctx,
+        "paper": paper,
+        "extracted_data": [{"mutation": "E327G"}],
+        "fix_stalls": {},
+        "consecutive_fix_failures": 2,
+        "pending_action": {"args": {"field": "all", "reason": "r", "record_index": 0}},
+    }
+    out = asyncio.run(tool_targeted_fix(g))
+    assert client.calls == 0  # invalid_field fails before any LLM call
+    assert out["last_fix_result"]["outcome"] == "invalid_field"
+    assert out["consecutive_fix_failures"] == 3
+
+
+def test_decide_user_lists_valid_targeted_fix_fields():
+    """The decide prompt must name the valid targeted_fix fields explicitly."""
+    from app.engine.prompts import decide_user
+
+    ctx = _ctx(
+        [
+            {"name": "mutation", "description": "m"},
+            {"name": "protein", "description": "p"},
+        ]
+    )
+    prompt = decide_user(ctx, {}, [])
+    assert "targeted_fix field must be ONE of: mutation, protein" in prompt
+    assert "never 'all', 'record'" in prompt
+
+
+# ---------------------------------------------------------------------------
+# Approach B (agentic) fix tests
+# ---------------------------------------------------------------------------
+
+def _agentic_ctx() -> ExtractionContext:
+    return _ctx(
+        [
+            {"name": "mutation", "description": "m", "regex": r"^[A-Z]\d+[A-Z]$"},
+            {"name": "protein", "description": "p"},
+        ],
+        multi=True,
+    )
+
+
+def _agentic_state() -> "object":
+    from app.engine.agentic_graph import AgenticState
+
+    return AgenticState()
+
+
+def test_agentic_auto_checks_drop_deleted():
+    """Fix 5: records deleted via repair op=delete must not survive auto-checks."""
+    from app.engine.agentic_graph import _run_auto_checks
+
+    agentic = _agentic_state()
+    agentic.records = [
+        {"record_id": "r1", "mutation": "H274Y", "protein": "NA"},
+        {"record_id": "r2", "mutation": "E119V", "protein": "NA", "_deleted": True},
+    ]
+    _run_auto_checks(agentic, _agentic_ctx())
+    assert len(agentic.records) == 1
+    assert agentic.records[0]["mutation"] == "H274Y"
+
+
+def test_agentic_auto_checks_dedupe_after_delete():
+    """A deleted record must not block a same-identity replacement record."""
+    from app.engine.agentic_graph import _run_auto_checks
+
+    agentic = _agentic_state()
+    agentic.records = [
+        {"record_id": "r1", "mutation": "H274Y", "_deleted": True},
+        {"record_id": "r2", "mutation": "H274Y"},
+    ]
+    _run_auto_checks(agentic, _agentic_ctx())
+    assert len(agentic.records) == 1
+    assert not agentic.records[0].get("_deleted")
+
+
+def test_agentic_finalize_quarantines_quote_check():
+    """Fix 4: a stamped _quote_check reason must quarantine the record."""
+    from app.engine.agentic_graph import _finalize
+
+    agentic = _agentic_state()
+    agentic.records = [
+        {"record_id": "r1", "mutation": "H274Y", "_quote_check": "mutation position 274 not found in source text"},
+        {"record_id": "r2", "mutation": "E119V"},
+    ]
+    accepted, quarantined = _finalize(agentic)
+    assert len(accepted) == 1
+    assert accepted[0]["mutation"] == "E119V"
+    assert len(quarantined) == 1
+    assert "not found in source text" in quarantined[0]["_quarantine_reason"]
+
+
+def test_agentic_quote_check_position_semantics():
+    """Fix 4: mutation-shaped values pass on position-in-text, not full string."""
+    from app.engine.agentic_graph import _quote_check_records
+
+    agentic = _agentic_state()
+    agentic.records = [
+        # position 274 present, but the exact string "H274Y" is not in the text
+        {"record_id": "r1", "mutation": "H274Y"},
+        # position 999 absent entirely
+        {"record_id": "r2", "mutation": "R999K"},
+    ]
+    text = "residue 274 of the neuraminidase protein was studied"
+    _quote_check_records(agentic, text)
+    assert "_quote_check" not in agentic.records[0]
+    assert "_quote_check" in agentic.records[1]
+
+
+def test_agentic_lookup_accepts_mode_key():
+    """Fix 3: lookup must honor args {"mode": ...} as documented in the help text."""
+    from app.engine.agentic_tools import agentic_lookup
+
+    class _FakeState:
+        run_id = "test-run"
+        log_prompts = False
+
+    paper = Paper(external_id="pubmed:1", title="t", full_text="text")
+    text = "the H274Y mutation confers oseltamivir resistance"
+    out = asyncio.run(
+        agentic_lookup(_FakeState(), paper, text, {"mode": "verify_quote", "quote": "H274Y"}, [])
+    )
+    assert "FOUND" in out
+    out2 = asyncio.run(
+        agentic_lookup(_FakeState(), paper, text, {"mode": "get_record", "record_id": "r1"}, [])
+    )
+    assert "no such record" in out2
+    out3 = asyncio.run(
+        agentic_lookup(_FakeState(), paper, text, {"mode": "search", "query": "H274Y"}, [])
+    )
+    assert "1 hit(s)" in out3
+
+
+def test_agentic_lookup_still_accepts_op_key():
+    """Backward compat: the old {"op": ...} spelling keeps working."""
+    from app.engine.agentic_tools import agentic_lookup
+
+    class _FakeState:
+        run_id = "test-run"
+        log_prompts = False
+
+    paper = Paper(external_id="pubmed:1", title="t", full_text="text")
+    out = asyncio.run(
+        agentic_lookup(_FakeState(), paper, paper.full_text, {"op": "verify_quote", "quote": "H274Y"}, [])
+    )
+    assert "FOUND" in out
+
+
+def test_reviewer_parse_verdicts_empty_array_is_all_accept():
+    """An empty verdicts array is prompt-compliant ("Omit records that are
+    fine") and must parse to {} (all-accept default), not None (flag-all)."""
+    from app.engine.critique import _parse_verdicts
+
+    assert _parse_verdicts({"verdicts": []}, 3) == {}
+
+
+def test_reviewer_parse_verdicts_unparseable_is_none():
+    """A response with neither shape parses to None (flag-all path)."""
+    from app.engine.critique import _parse_verdicts
+
+    assert _parse_verdicts({"unrelated": "shape"}, 2) is None
+
+
+def test_review_records_unparseable_batch_flags_all_without_crash():
+    """Unparseable reviewer response → every record in the batch gets "flag"
+    and the loop continues to the next batch (no AttributeError)."""
+    from app.engine import critique as critique_mod
+
+    class _FakeClient:
+        async def chat(self, *_args, **_kwargs):
+            return "this is not json at all <<<>>>"
+
+    class _FakeEmitter:
+        pass
+
+    class _FakeState:
+        run_id = "test-run"
+        log_prompts = False
+        emitter = _FakeEmitter()
+
+    context = _ctx([{"name": "mutation", "description": "d"}])
+    paper = Paper(external_id="pubmed:1", title="t", full_text="text")
+    records = [{"mutation": f"E{i}G"} for i in range(12)]
+    result = asyncio.run(
+        critique_mod.review_records(
+            _FakeClient(), _FakeState(), paper, context, None, "text", records
+        )
+    )
+    assert len(result) == 12
+    for record in result:
+        assert record["_reviewer_verdict"] == "flag"
+        assert record["_reviewer_note"] == "reviewer response unparseable"
+        assert record["error"] == "reviewer flagged this record for review"
+
+
+def test_review_records_empty_verdicts_array_accepts_all():
+    """Empty verdicts array (all records fine) → all records accepted."""
+    from app.engine import critique as critique_mod
+
+    class _FakeClient:
+        async def chat(self, *_args, **_kwargs):
+            return '{"verdicts": []}'
+
+    class _FakeState:
+        run_id = "test-run"
+        log_prompts = False
+
+    context = _ctx([{"name": "mutation", "description": "d"}])
+    paper = Paper(external_id="pubmed:1", title="t", full_text="text")
+    records = [{"mutation": "E1G"}, {"mutation": "E2G"}]
+    result = asyncio.run(
+        critique_mod.review_records(
+            _FakeClient(), _FakeState(), paper, context, None, "text", records
+        )
+    )
+    assert len(result) == 2
+    for record in result:
+        assert record["_reviewer_verdict"] == "accept"
+        assert "error" not in record

@@ -4,6 +4,7 @@ import asyncio
 import time
 
 from app.engine import graph as graph_mod
+from app.engine.agentic_graph import run_paper_agentic
 from app.engine.ranker import rank_papers
 from app.llm.client import LLMClient
 from app.logging_setup import get_logger, set_run_id
@@ -67,6 +68,9 @@ async def execute_run(state: RunState) -> None:
         )
 
         context: ExtractionContext = state.context
+        # Domain extraction rules ride on the context as a private attribute so
+        # every prompt builder can inject them without changing signatures.
+        context._domain_extraction_rules = state.domain_extraction_rules
         fetch_sem = asyncio.Semaphore(state.settings.fetch_concurrency)
         log.info("processing %d paper(s)", len(state.papers))
         for paper in state.papers:
@@ -87,9 +91,14 @@ async def execute_run(state: RunState) -> None:
                     "ingest", "failed", f"{paper.external_id}: {paper.ingest_error}", severity="warn"
                 )
                 continue
-            status, records, error, job_steps = await graph_mod.run_paper_agent(
-                state, context, paper, fetch_sem
-            )
+            if state.settings.agent_strategy == "agentic":
+                status, records, error, job_steps = await run_paper_agentic(
+                    state, context, paper, fetch_sem
+                )
+            else:
+                status, records, error, job_steps = await graph_mod.run_paper_agent(
+                    state, context, paper, fetch_sem
+                )
             state.job_step_count = job_steps
             result = paper.to_result(
                 PaperStatus(status),
@@ -501,6 +510,8 @@ async def _write_dataset(state: RunState) -> None:
         if paper.status != PaperStatus.ACCEPTED:
             continue
         for index, record in enumerate(paper.records or []):
+            if record.get("_quarantine_reason"):
+                continue
             row = {name: record.get(name) for name in field_names}
             row["external_id"] = paper.external_id
             row["title"] = paper.title

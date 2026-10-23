@@ -21,6 +21,7 @@ class ExtractionContext(BaseModel):
     goal: str
     fields: list[ExtractionField]
     multi_record: bool = True
+    identity_fields: list[str] | None = None
 
     @field_validator("goal")
     @classmethod
@@ -41,7 +42,20 @@ class ExtractionContext(BaseModel):
                 raise ValueError(
                     f"invalid field name {n!r}: must match [A-Za-z][A-Za-z0-9_]*"
                 )
+        if self.identity_fields:
+            known = set(names)
+            for n in self.identity_fields:
+                if n not in known:
+                    raise ValueError(
+                        f"identity field {n!r} is not one of the extraction fields"
+                    )
         return self
+
+    def identity_field_names(self) -> list[str]:
+        """Fields that make an instance unique; defaults to the first field."""
+        if self.identity_fields:
+            return list(self.identity_fields)
+        return [self.fields[0].name]
 
 
 class RunStatus(str, Enum):

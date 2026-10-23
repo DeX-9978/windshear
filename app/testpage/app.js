@@ -235,8 +235,8 @@ addField("pdf-fields", "Negative_AA", "Single-letter amino acid corresponding to
 addField("pdf-fields", "Effects", "Effects explicitly stated or clearly demonstrated in the article. Must be exactly one of: Antigenic Drift, Virulence, Host Specificity Shift, Mild Drug Resistance, Strong Drug Resistance, Other.");
 addField("pdf-fields", "Interaction", "Type of interaction involving the mutation studied or described in the article. Must be exactly one of: none, antibody, hostProtein, drug, nucleic_acids, other.");
 addField("pdf-fields", "Comments", "One or two concise sentences summarizing the effects of the specific mutation.");
-addField("pdf-fields", "strain_neutral", "Name of the strain or isolate carrying the wildtype (neutral) amino acid at this position, exactly as written in the article, e.g. A/Puerto Rico/8/1934.");
-addField("pdf-fields", "strain_mutant", "Name of the strain or isolate explicitly stated in the article as carrying the mutant amino acid at the relevant position, exactly as written in the article, e.g. A/duck/Hong Kong/301/1978.");
+addField("pdf-fields", "strain_neutral", "Name of the strain carrying the wildtype (neutral) amino acid of the mutation, exactly as written in the article, e.g. A/Puerto Rico/8/1934.");
+addField("pdf-fields", "strain_mutant", "Name of the strain explicitly stated in the article as carrying the mutant amino acid at the relevant position, exactly as written in the article, e.g. A/duck/Hong Kong/301/1978.");
 addField("pdf-fields", "strain_neutral_year", "Year in which the reference strain carrying the neutral amino acid was collected. Digits only.");
 addField("pdf-fields", "strain_mutant_year", "Year in which the mutant strain was collected. Digits only.");
 addField("pdf-fields", "Evidence", "Verbatim sentence copied exactly from the paper supporting this record. Never paraphrase.");
@@ -250,8 +250,8 @@ addField("q-fields", "Negative_AA", "Single-letter amino acid corresponding to a
 addField("q-fields", "Effects", "Effects explicitly stated or clearly demonstrated in the article. Must be exactly one of: Antigenic Drift, Virulence, Host Specificity Shift, Mild Drug Resistance, Strong Drug Resistance, Other.");
 addField("q-fields", "Interaction", "Type of interaction involving the mutation studied or described in the article. Must be exactly one of: none, antibody, hostProtein, drug, nucleic_acids, other.");
 addField("q-fields", "Comments", "One or two concise sentences summarizing the effects of the specific mutation.");
-addField("q-fields", "strain_neutral", "Name of the strain or isolate carrying the wildtype (neutral) amino acid at this position, exactly as written in the article, e.g. A/Puerto Rico/8/1934.");
-addField("q-fields", "strain_mutant", "Name of the strain or isolate explicitly stated in the article as carrying the mutant amino acid at the relevant position, exactly as written in the article, e.g. A/duck/Hong Kong/301/1978.");
+addField("q-fields", "strain_neutral", "Name of the strain carrying the wildtype (neutral) amino acid of the mutation, exactly as written in the article, e.g. A/Puerto Rico/8/1934.");
+addField("q-fields", "strain_mutant", "Name of the strain explicitly stated in the article as carrying the mutant amino acid at the relevant position, exactly as written in the article, e.g. A/duck/Hong Kong/301/1978.");
 addField("q-fields", "strain_neutral_year", "Year in which the reference strain carrying the neutral amino acid was collected. Digits only.");
 addField("q-fields", "strain_mutant_year", "Year in which the mutant strain was collected. Digits only.");
 addField("q-fields", "Evidence", "Verbatim sentence copied exactly from the paper supporting this record. Never paraphrase.");

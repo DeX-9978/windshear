@@ -33,7 +33,7 @@ def _start_run(state) -> None:
 
 @router.post("/api/runs", response_model=None)
 async def create_query_run(request: RunRequest) -> dict:
-    from app.domain.domains import detect, get_knowledge
+    from app.domain.domains import detect, get_extraction_rules, get_knowledge
     from app.pipeline.state import RunState
 
     if request.dataset_name:
@@ -55,6 +55,7 @@ async def create_query_run(request: RunRequest) -> dict:
     )
     state.domain = detect(request.context.goal + " " + " ".join(f.description for f in request.context.fields))
     state.domain_knowledge = get_knowledge(state.domain)
+    state.domain_extraction_rules = get_extraction_rules(state.domain)
     registry.register(state)
     _start_run(state)
     return state.result.model_dump()
@@ -67,7 +68,7 @@ async def create_pdf_run(
     dataset_name: str | None = Form(None),
     log_prompts: bool = Form(False),
 ) -> dict:
-    from app.domain.domains import detect, get_knowledge
+    from app.domain.domains import detect, get_extraction_rules, get_knowledge
     from app.pipeline.state import RunState
 
     try:
@@ -130,6 +131,7 @@ async def create_pdf_run(
     goal_text = context_obj.goal + " " + " ".join(f.description for f in context_obj.fields)
     state.domain = detect(goal_text)
     state.domain_knowledge = get_knowledge(state.domain)
+    state.domain_extraction_rules = get_extraction_rules(state.domain)
     registry.register(state)
     _start_run(state)
     return state.result.model_dump()

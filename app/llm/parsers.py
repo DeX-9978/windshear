@@ -129,6 +129,42 @@ def parse_json_array(content: str) -> list:
     raise ValueError("no JSON array found in LLM response")
 
 
+def parse_json_objects(content: str) -> list[dict]:
+    """Extract ALL top-level JSON objects from an LLM response.
+
+    Handles every observed response shape: JSON Lines (one object per line),
+    pretty-printed concatenated objects, a single object, an array of objects,
+    and prose wrapping. Uses raw_decode from each '{' so a malformed object
+    never aborts the scan of the remaining text.
+    """
+    text = strip_json_fence(strip_think_block(content))
+    if text.strip() == THINK_SENTINEL:
+        return []
+    if text.startswith("["):
+        try:
+            data = json.loads(text)
+            if isinstance(data, list):
+                return [r for r in data if isinstance(r, dict)]
+        except (json.JSONDecodeError, ValueError):
+            pass
+    decoder = json.JSONDecoder()
+    records: list[dict] = []
+    pos = 0
+    while pos < len(text):
+        start = text.find("{", pos)
+        if start == -1:
+            break
+        try:
+            obj, end = decoder.raw_decode(text, start)
+        except json.JSONDecodeError:
+            pos = start + 1
+            continue
+        if isinstance(obj, dict):
+            records.append(obj)
+        pos = max(end, start + 1)
+    return records
+
+
 def parse_json_lines(content: str) -> list[dict]:
     text = strip_json_fence(strip_think_block(content))
     if text.strip() == THINK_SENTINEL:

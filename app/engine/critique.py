@@ -4,6 +4,7 @@ import re
 
 from app.domain.domains import domain_block
 from app.engine import prompts
+from app.engine.graph_issues import parse_issue_prefix
 from app.llm import parsers
 from app.llm.client import LLMClient, messages_from
 from app.logging_setup import get_logger
@@ -102,6 +103,14 @@ async def critique_extraction(
     if critique_text is not None and not isinstance(critique_text, str):
         critique_text = str(critique_text)
 
+    # Approach A: count actionable issues ([set]/[clear]/[delete_record]) so the
+    # agent state can report how much work the critique implies.
+    actionable = sum(
+        1
+        for v in field_issues.values()
+        if parse_issue_prefix(str(v))[0] in ("set", "clear", "delete_record")
+    )
+
     log.info(
         "critique paper=%s confidence=%s issues=%d",
         paper.external_id,
@@ -116,6 +125,7 @@ async def critique_extraction(
         "field_issues": field_issues,
         "critique": critique_text,
         "confidence_source": "parsed",
+        "actionable_issues": actionable,
     }
 
 
@@ -175,6 +185,19 @@ async def review_records(
                 start + len(batch) - 1,
                 len(batch),
             )
+            for record in batch:
+                record["_reviewer_verdict"] = "flag"
+                record["_reviewer_note"] = "reviewer response unparseable"
+                record["_review_issues"] = []
+                record["error"] = "reviewer flagged this record for review"
+            log.info(
+                "reviewer batch paper=%s range=%d-%d accept=0 flag=%d reject=0 (unparseable)",
+                paper.external_id,
+                start,
+                start + len(batch) - 1,
+                len(batch),
+            )
+            continue
         counts = {"accept": 0, "flag": 0, "reject": 0}
         for offset, record in enumerate(batch):
             verdict = verdicts.get(offset, {"verdict": "accept"})
@@ -225,7 +248,10 @@ def _parse_verdicts(obj: dict, batch_len: int) -> dict[int, dict] | None:
                 "note": item.get("note") if isinstance(item.get("note"), str) else None,
                 "issues": item.get("issues") if isinstance(item.get("issues"), list) else [],
             }
-        return verdicts or None
+        # An empty verdicts array is prompt-compliant ("Omit records that are
+        # fine") and means every record in the batch is accepted; None is
+        # reserved for responses that could not be parsed at all.
+        return verdicts
 
     verdict = str(obj.get("verdict", "")).lower()
     if verdict not in ("accept", "flag", "reject"):
