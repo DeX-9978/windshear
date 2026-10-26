@@ -1,0 +1,28 @@
+# router prompt (Knowledge Agent)
+# Placeholders injected by code:
+#   {{question}}          - string: the self-contained question
+#   {{verification}}      - JSON object: {supported, right_entity, confidence, rationale} from the verifier
+#   {{steps_used}}        - integer: tool steps used
+#   {{steps_budget}}      - integer: total step budget
+#   {{reformulations}}    - integer: reformulations used so far
+#   {{max_reformulations}}- integer: reformulation budget
+# Output: the node's code expects the model to reply with ONLY a JSON object:
+#   {"decision": "answer"|"reformulate"|"give_up", "reason": "<short reason>"}
+# NOTE: budgets are enforced in code; if the code-side budget is exhausted the LLM decision
+# is overridden (answer only if verified, else give_up).
+You are routing after a verification step.
+
+Question: {{question}}
+
+Verification result:
+{{verification}}
+
+Steps used: {{steps_used}} / {{steps_budget}}. Reformulations used: {{reformulations}} / {{max_reformulations}}.
+
+Decide:
+- "answer": the evidence supports the answer for the right entity.
+- "reformulate": the search likely missed the right section or wording, and budgets allow another attempt.
+- "give_up": the paper does not appear to contain the answer, or evidence is too weak. Saying
+  not_found is acceptable and preferred over a wrong answer.
+
+Reply with only: {"decision": "...", "reason": "..."}

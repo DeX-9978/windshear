@@ -3,9 +3,9 @@ from __future__ import annotations
 import asyncio
 import time
 
-from app.engine import graph as graph_mod
-from app.engine.agentic_graph import run_paper_agentic
-from app.engine.ranker import rank_papers
+from app.agent.extraction_agent import run_paper_agent
+from app.agent.ranker import rank_papers
+from app.knowledge_agent.config import KnowledgeAgentConfig
 from app.llm.client import LLMClient
 from app.logging_setup import get_logger, set_run_id
 from app.models import (
@@ -20,7 +20,7 @@ from app.pipeline import persistence
 from app.pipeline.state import RunState
 from app.sources import pubmed
 
-log = get_logger("pipeline.run")
+log = get_logger("pipeline.orchestrator")
 
 
 async def execute_run(state: RunState) -> None:
@@ -71,6 +71,7 @@ async def execute_run(state: RunState) -> None:
         # Domain extraction rules ride on the context as a private attribute so
         # every prompt builder can inject them without changing signatures.
         context._domain_extraction_rules = state.domain_extraction_rules
+        ka_settings = KnowledgeAgentConfig.from_settings(state.settings)
         fetch_sem = asyncio.Semaphore(state.settings.fetch_concurrency)
         log.info("processing %d paper(s)", len(state.papers))
         for paper in state.papers:
@@ -91,14 +92,21 @@ async def execute_run(state: RunState) -> None:
                     "ingest", "failed", f"{paper.external_id}: {paper.ingest_error}", severity="warn"
                 )
                 continue
-            if state.settings.agent_strategy == "agentic":
-                status, records, error, job_steps = await run_paper_agentic(
-                    state, context, paper, fetch_sem
-                )
-            else:
-                status, records, error, job_steps = await graph_mod.run_paper_agent(
-                    state, context, paper, fetch_sem
-                )
+            status, records, error, job_steps = await run_paper_agent(
+                state, context, paper, fetch_sem
+            )
+            if ka_settings.enabled and records:
+                try:
+                    records = await _run_knowledge_agent_for_paper(
+                        state, context, paper, records
+                    )
+                except Exception as ka_exc:
+                    log.error(
+                        "knowledge agent failed for paper=%s (%s: %s); keeping first-pass records",
+                        paper.external_id,
+                        type(ka_exc).__name__,
+                        ka_exc,
+                    )
             state.job_step_count = job_steps
             result = paper.to_result(
                 PaperStatus(status),
@@ -288,6 +296,84 @@ def _failure_summary(papers: list[PaperResult]) -> str:
     if len(failed) > 5:
         shown += f", +{len(failed) - 5} more"
     return f"{len(failed)} of {len(papers)} paper(s) failed: {shown}"
+
+
+async def _run_knowledge_agent_for_paper(
+    state: RunState,
+    context: ExtractionContext,
+    paper: Paper,
+    records: list[dict],
+) -> list[dict]:
+    """Detect gaps in first-pass records, run the Knowledge Agent, merge back."""
+    from app.knowledge_agent.config import KnowledgeAgentConfig
+    from app.knowledge_agent.contracts import EntityContext, FieldDef, Gap, GapReason
+    from app.knowledge_agent.document import document_from_paper
+    from app.knowledge_agent.gap_detector import detect_gaps
+    from app.knowledge_agent.graph import run_knowledge_agent
+    from app.knowledge_agent.merge import merge_results
+
+    ka_config = KnowledgeAgentConfig.from_settings(state.settings)
+    document = document_from_paper(paper)
+    if not document.raw_text().strip():
+        log.warning("knowledge agent skipped for %s: no full text", paper.external_id)
+        return records
+
+    gaps = detect_gaps(records, context)
+    if not gaps:
+        return records
+    log.info(
+        "knowledge agent start paper=%s gaps=%d policy=%s mode=%s",
+        paper.external_id,
+        len(gaps),
+        ka_config.merge_policy,
+        ka_config.mode,
+    )
+
+    field_schemas = {
+        f.name: FieldDef(
+            name=f.name,
+            description=f.description,
+            type="string",
+        )
+        for f in context.fields
+    }
+
+    qa_cache: dict = {}
+    merged_records: list[dict] = []
+    for idx, record in enumerate(records):
+        record_gaps = [
+            g
+            for g in gaps
+            if not g.entity_context.record_id
+            or g.entity_context.record_id == str(record.get("record_id", idx))
+        ]
+        if not record_gaps:
+            merged_records.append(record)
+            continue
+        results, meta = run_knowledge_agent(
+            document=document,
+            record=record,
+            gaps=record_gaps,
+            field_schemas=field_schemas,
+            client=state.client,
+            config=ka_config,
+            run_id=state.run_id,
+            qa_cache=qa_cache,
+        )
+        merged, report = merge_results(
+            record,
+            results,
+            policy=ka_config.merge_policy,
+            record_id=str(record.get("record_id", idx)),
+        )
+        log.info(
+            "knowledge agent merge paper=%s record=%s actions=%s",
+            paper.external_id,
+            record.get("record_id", idx),
+            report.summary(),
+        )
+        merged_records.append(merged)
+    return merged_records
 
 
 def _terminal_status(papers: list[PaperResult]) -> tuple[RunStatus, str | None]:

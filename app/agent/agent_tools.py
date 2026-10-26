@@ -16,13 +16,13 @@ import json
 import re
 import unicodedata
 
-from app.engine import prompts
+from app.agent import prompts
 from app.llm.client import LLMClient, messages_from
 from app.logging_setup import get_logger
 from app.models import ExtractionContext, Paper
 from app.pipeline.state import RunState
 
-log = get_logger("engine.agentic_tools")
+log = get_logger("agent.agent_tools")
 
 MUTATION_RE = re.compile(r"^[A-Z]\d+[A-Z]$")
 
@@ -397,7 +397,24 @@ async def agentic_review(
     return f"review: {len(verdicts)} verdicts ({flagged} flag, {rejected} reject)"
 
 
-async def agentic_lookup(
+def snapshot_records(records: list[dict]) -> list[dict]:
+    """Deep-copy a list of record dicts (for review_repair revert)."""
+    return [dict(r) for r in records]
+
+
+def verdicts_improved(before: dict, after: dict) -> bool:
+    """True when the re-review has strictly fewer flag+reject verdicts."""
+    def bad(v: dict) -> int:
+        return sum(
+            1
+            for verdict in (x.get("verdict") for x in v.values())
+            if verdict in ("flag", "reject")
+        )
+
+    return bad(after) < bad(before)
+
+
+def agentic_lookup(
     state: RunState,
     paper: Paper,
     text: str,

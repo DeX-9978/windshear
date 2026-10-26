@@ -12,7 +12,7 @@ from app.logging_setup import get_logger
 from app.models import Paper, RunRequest
 from app.pdf_text import extract_text, validate_upload
 from app.pipeline.registry import registry
-from app.pipeline.run_strategy import execute_run
+from app.pipeline.orchestrator import execute_run
 
 router = APIRouter()
 log = get_logger("api.runs")

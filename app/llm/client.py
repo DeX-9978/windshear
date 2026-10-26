@@ -107,13 +107,14 @@ class LLMClient:
         record_index: int | None = None,
         field_name: str | None = None,
         log_prompts: bool = False,
+        temperature: float | None = None,
     ) -> str:
         started = time.monotonic()
         payload: dict = {
             "model": settings.llm_model,
             "messages": messages,
             "max_tokens": max_tokens,
-            "temperature": 0.0,
+            "temperature": 0.0 if temperature is None else temperature,
         }
         effort = reasoning_effort if reasoning_effort is not None else settings.llm_reasoning_effort
         if effort:
@@ -303,6 +304,137 @@ class LLMClient:
             fh.write("--- RESPONSE ---\n" + (response or "") + "\n")
             if response_body:
                 fh.write("--- ERROR BODY ---\n" + response_body + "\n")
+
+    async def chat_tools(
+        self,
+        run_id: str | None,
+        messages: list[dict],
+        tools: list[dict],
+        *,
+        max_tokens: int = 1024,
+        call_type: str = "chat_tools",
+        paper_id: str | None = None,
+        temperature: float | None = None,
+    ) -> dict:
+        """One chat-completions call with native OpenAI tool-calling.
+
+        Returns the assistant message dict, which may contain `tool_calls`
+        (list of {id, type, function: {name, arguments}}) and/or `content`.
+        Usage is tracked under the same run_id as chat().
+        """
+        started = time.monotonic()
+        payload: dict = {
+            "model": settings.llm_model,
+            "messages": messages,
+            "tools": tools,
+            "max_tokens": max_tokens,
+            "temperature": 0.0 if temperature is None else temperature,
+        }
+        effort = settings.llm_reasoning_effort
+        if effort:
+            payload["reasoning_effort"] = effort
+        headers = {}
+        if settings.llm_api_key:
+            headers["Authorization"] = "******"
+
+        system_prompt = next(
+            (m.get("content", "") for m in messages if m.get("role") == "system"), ""
+        )
+        user_prompt = "\n\n".join(
+            m.get("content", "") for m in messages if m.get("role") != "system"
+        )
+
+        content = ""
+        tool_calls: list[dict] = []
+        tokens = 0
+        error: str | None = None
+        http_status: int | None = None
+        response_body: str | None = None
+        try:
+            resp = await self._client.post(settings.llm_url, json=payload, headers=headers)
+            http_status = resp.status_code
+            if resp.status_code >= 400:
+                response_body = resp.text[:BODY_PREVIEW_CHARS]
+                log.error(
+                    "llm http error call_type=%s status=%d model=%r url=%s body=%s",
+                    call_type,
+                    resp.status_code,
+                    payload["model"],
+                    settings.llm_url,
+                    response_body,
+                )
+            resp.raise_for_status()
+            data = resp.json()
+            choice = (data.get("choices") or [{}])[0]
+            message = choice.get("message") or {}
+            content = message.get("content") or ""
+            raw_calls = message.get("tool_calls") or []
+            for call in raw_calls:
+                fn = call.get("function") or {}
+                tool_calls.append(
+                    {
+                        "id": call.get("id") or "",
+                        "name": fn.get("name") or "",
+                        "arguments": fn.get("arguments") or "{}",
+                    }
+                )
+            usage = data.get("usage") or {}
+            tokens = int(usage.get("total_tokens") or 0)
+            log.debug(
+                "llm tools ok call_type=%s status=%d tokens=%d tool_calls=%d chars=%d",
+                call_type,
+                http_status,
+                tokens,
+                len(tool_calls),
+                len(content),
+            )
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+            if isinstance(exc, httpx.HTTPStatusError):
+                error = (
+                    f"{error} | status={http_status} model={payload['model']!r} "
+                    f"body={response_body or ''}"
+                )
+            log.error(
+                "llm tools call failed call_type=%s paper=%s status=%s: %s",
+                call_type,
+                paper_id,
+                http_status,
+                error,
+            )
+            if run_id:
+                self._usage.add(run_id, failed_calls=1)
+            raise
+        finally:
+            duration_ms = int((time.monotonic() - started) * 1000)
+            if run_id:
+                self._usage.add(run_id, calls=1, tokens=tokens, duration_ms=duration_ms)
+            try:
+                await asyncio.to_thread(
+                    self._append_log,
+                    run_id,
+                    call_type,
+                    paper_id,
+                    None,
+                    system_prompt,
+                    user_prompt,
+                    content or json.dumps(tool_calls),
+                    duration_ms,
+                    tokens,
+                    error,
+                    http_status,
+                    1,
+                    payload["model"],
+                    response_body,
+                )
+            except Exception as log_exc:
+                log.error(
+                    "failed to write agent log file call_type=%s: %s: %s",
+                    call_type,
+                    type(log_exc).__name__,
+                    log_exc,
+                )
+        return {"content": content, "tool_calls": tool_calls}
 
     async def reformulate_query(
         self, run_id: str, query: str, *, log_prompts: bool = False

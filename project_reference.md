@@ -33,33 +33,32 @@ flowchart TB
         Q["POST /api/runs<br/>(query JSON)"]
     end
     subgraph Run orchestration
-        ORCH["run_strategy<br/>(async task, in-memory registry)"]
+        ORCH["orchestrator.execute_run<br/>(async task, in-memory registry)"]
         REF["Query reformulation (fixed)"]
         SEARCH["PubMed esearch+efetch<br/>(NCBI limiter 3 req/s)"]
         RANK["LLM relevance ranking<br/>(one call, title+abstract)"]
         FETCH["Full-text fetcher<br/>(NCBI efetch → Europe PMC → Unpaywall → PDF)"]
     end
     subgraph Per-paper agent loop (LangGraph)
-        GUARD["guard (budgets)"] --> DECIDE["decide (LLM)"]
-        DECIDE --> TF["tool_fetch"] & TE["tool_extract"] & TC["tool_critique"] & TFIX["tool_targeted_fix"] & AG["accept_gate"]
-        TE & TC & TFIX --> GUARD
-        AG --> ACC["accept (+reviewer)"] & DECIDE
-        GUARD --> FS["force_stop"]
+        DECIDE["decide (LLM)"] --> TE["tool_execute: extract"] & TC["tool_execute: critique"] & TL["tool_execute: lookup"] & RR["review_repair"] & FIN["finalize"]
+        TE & TC & TL --> DECIDE
+        RR --> DECIDE
+        FIN --> OUT
     end
     subgraph Support
         DOM["domain.py<br/>auto-detect + inject"]
-        PROMPTS["prompts.py<br/>fixed defaults"]
-        VER["verify.py<br/>anti-hallucination (raw values)"]
-        NORM["normalize.py<br/>deterministic cleanup (verified only)"]
+        PROMPTS["agent/prompts.py<br/>fixed defaults"]
+        AT["agent/agent_tools.py<br/>extract/critique/repair/review/lookup"]
+        QC["quote checks + auto-checks<br/>(dedupe, quarantine)"]
     end
     PDF --> ORCH
     Q --> REF --> SEARCH --> RANK --> FETCH --> ORCH
-    ORCH --> GUARD
+    ORCH --> DECIDE
     DOM --> PROMPTS
-    PROMPTS --> TE & TC & TFIX & DECIDE
-    VER --> NORM
-    NORM --> ACC
-    ACC & FS --> OUT["RunResult JSON<br/>per-paper status + records"]
+    PROMPTS --> TE & TC & DECIDE
+    AT --> TE & TC & TL & RR
+    QC --> FIN
+    FIN --> OUT["RunResult JSON<br/>per-paper status + records"]
     OUT --> DS["dataset_store<br/>(optional, pre-registered)"]
     ORCH --> EV["events (in-memory + SQLite)"]
     EV --> API["GET /api/runs/{id}, /events"]
@@ -89,21 +88,19 @@ windshear/
 |   ├── domain/
 │   │   ├── domains.py           # YAML pack loading + trigger detection
 │   │   └── packs/virology.yaml
-│   ├── engine/
+│   ├── agent/
 │   │   ├── prompts.py           # ALL fixed default prompts
-│   │   ├── verify.py            # anti-hallucination verbatim/positional check (runs first, raw values)
-│   │   ├── normalize.py         # deterministic cleanup (runs second, verified records only)
-│   │   ├── critique.py          # critique + reviewer call wrappers
-│   │   ├── extract.py           # extraction call wrappers (single/rolling/multi)
-│   │   ├── graph.py             # LangGraph state machine
+│   │   ├── agent_tools.py       # extract/critique/repair/review/lookup call wrappers + parsers
+│   │   ├── extraction_agent.py  # LangGraph state machine (decide → tool_execute → finalize)
 │   │   └── ranker.py            # LLM relevance ranking over PubMed results
+│   ├── knowledge_agent/         # per-paper gap-filling sub-agent (see its README)
 │   ├── pipeline/
 │   │   ├── state.py             # RunState (record + emitter + cancel)
 │   │   ├── events.py            # EventEmitter (in-memory ring + SQLite)
 │   │   ├── registry.py          # in-memory run registry + asyncio tasks
 │   │   ├── persistence.py       # runs/papers/events/llm_calls/agent_steps writers
 │   │   ├── dataset_store.py     # pre-registered dataset tables
-│   │   └── run_strategy.py      # top-level orchestration per run
+│   │   └── orchestrator.py      # top-level orchestration per run
 │   ├── api/
 │   │   ├── runs.py              # run endpoints
 │   │   ├── datasets.py          # dataset endpoints
@@ -142,8 +139,7 @@ python-multipart
 | `SEARCH_RESULTS_PER_ROUND` | `10` | **N** — relevant articles selected per query round (fixed) |
 | `SEARCH_POOL_MULTIPLIER` | `5` | PubMed pool size = N × multiplier before ranking |
 | `AGENT_MAX_STEPS_PER_PAPER` | `15` | hard per-paper step budget |
-| `AGENT_MAX_JOB_STEPS` | `100` | hard per-run step budget |
-| `AGENT_MIN_CONFIDENCE` | `0.0` | accept-gate threshold; 0 disables |
+| `KA_*` | see `app/knowledge_agent/README.md` | Knowledge Agent sub-agent config (disabled by default) |
 | `EXTRACTION_TEXT_LIMIT` | `35000` | max chars of text per LLM call |
 | `EXTRACTION_CHUNK_SIZE` | `15000` | rolling chunk size |
 | `EXTRACTION_CHUNK_OVERLAP` | `1500` | overlap between chunks |
@@ -172,9 +168,8 @@ class RunStatus(str, Enum):
     # PARTIAL = finished, but some papers failed fetch/extraction (see total_failed)
 
 class PaperStatus(str, Enum):
-    ACCEPTED = "accepted"          # accept gate passed
+    ACCEPTED = "accepted"          # agent finished; records passed quote checks
     REJECTED = "rejected"          # agent rejected / zero verified yield
-    FORCE_STOPPED = "force_stopped"  # step budget exhausted, best-effort kept
     FAILED = "failed"              # fetch failed / unusable agent output
 
 class PaperResult(BaseModel):
@@ -186,8 +181,9 @@ class PaperResult(BaseModel):
     doi: str | None = None
     url: str | None = None
     status: PaperStatus
-    stop_reason: str | None        # accepted | agent_rejected | per_paper_budget_exhausted |
-                                   # job_budget_exhausted | fetch_failed | zero_yield | decide_unparseable | graph_error
+    stop_reason: str | None        # accepted | agent_rejected | fetch_failed |
+                                   # zero_yield | decide_unparseable | graph_error |
+                                   # step budget exhausted (N steps)
     records: list[dict] | None     # best-effort extracted records (JSON objects)
     record_count: int = 0
     triage_reason: str | None      # why the ranker selected it (query path)
@@ -576,36 +572,31 @@ information — pick a different action instead.
 ```
 Appended hard rules (code-owned): never fetch when `has_full_text`; never critique when `critique_is_current`; never targeted_fix a stalled field; if critique confidence is below `AGENT_MIN_CONFIDENCE` (>0), do not accept — fix flagged fields first.
 
-### 8.9 LangGraph agent loop (`engine/graph.py`)
-State (`TypedDict, total=False`): `run_state, context, paper, fetch_sem, extracted_data, last_critique, critiqued_hash, fix_stalls, invalid_decisions, pending_action, step_count, job_step_count, blocked, block_reason, done, accepted, stop_reason`.
+### 8.9 LangGraph agent loop (`agent/extraction_agent.py`)
+State (`AgenticGraphState` TypedDict, total=False): `records, issues, last_action, last_result_summary, invalid_action_streak, forced_critique, steps, halt, finish_reason, tool_counts, decision, review_repair_used, pre_repair_snapshot, accepted, quarantined`. Heavyweight objects (LLM client, RunState, paper, extraction context, domain knowledge, full text) live in a module-level `AgenticCtx` dataclass injected into `_AGENTIC_CTX_HOLDER` before the graph runs — the graph state stays JSON-serializable.
 
 Nodes and edges:
 ```
-guard → decide
-decide →(action)→ tool_fetch | tool_extract | tool_critique | tool_targeted_fix | accept_gate | force_stop(reject) | guard(retry)
-tool_fetch → guard | force_stop(fetch failed)
-tool_extract / tool_critique / tool_targeted_fix → guard
-accept_gate → accept | decide (blocked)
-accept → END ; force_stop → END
-accept_gate → accept | decide (blocked)
+decide →(route_after_decide)→ tool_execute | review_repair | finalize | decide (retry) | END (cancelled)
+tool_execute → decide
+review_repair → decide
+finalize → END
 ```
-Recursion limit = `AGENT_MAX_STEPS_PER_PAPER * 4 + 20`.
+Recursion limit = `agent_max_steps_per_paper * 2 + 10`.
 
-**guard:** increments step counters; `done + stop_reason="per_paper_budget_exhausted"` when paper budget exceeded; `"job_budget_exhausted"` when run budget exceeded.
+**decide:** cancel check first (`halt="cancelled"`); then step budget (`halt="budget"` when `steps >= agent_max_steps_per_paper`). Builds a compact state view (`_view`), calls the decide prompt (`call_type="agentic_decide"`, max_tokens 1000), parses JSON via `_parse_decision` → `{"action", "args", "reasoning"}`. Unparseable or illegal actions increment `invalid_action_streak`; at 2 consecutive failures `forced_critique=True` locks the menu to `[critique, finish]`. Every decision is persisted to `agent_steps` and emitted as an event.
 
-**decide:** builds state summary, calls the decide prompt (max_tokens 600), parses JSON. Valid actions reset `invalid_decisions`; `reject_paper` sets `stop_reason="agent_rejected"`; unparseable output increments `invalid_decisions`, and at 2 consecutive failures sets `stop_reason="decide_unparseable"`. Every decide is persisted to `agent_steps` and emitted as an event.
+**route_after_decide:** `halt` → `finalize` (budget) or END (cancelled); missing decision → `decide`; `finish` → `finalize`; `review` when not yet used → `review_repair`; illegal action → `decide`; otherwise → `tool_execute`.
 
-**tool_extract:** full extraction (rolling when text exceeds limit; multi-record uses JSONL parsing with dedupe on the first field as identity key; sentinel `NO_NEW_RECORDS` ends a chunk). After parsing, values are stored **as extracted** — no normalization yet (§8.10 runs later, after verification). Parse failure stores `{"_parse_error": true, "_raw_response": …}` so the paper ends as `failed` but stays visible.
+**_legal_actions:** `extract` only while `records` is empty; `review` hidden once `review_repair_used`; `forced_critique` locks to `[critique, finish]`; otherwise `[lookup, critique, repair, review, finish]`.
 
-**tool_critique:** skips when data unchanged since last critique (hash compare); calls critique (single/multi); stores `{critique, confidence, field_issues}`; confidence None on parse failure (never 0.0).
+**tool_execute:** dispatches one action via `agent_tools` (extract / critique / repair / review / lookup), fail-soft per action. After `extract`/`repair` the auto-checks run: drop `_deleted` records, dedupe by identity key with null-fill merge (duplicates fill nulls on the surviving record instead of being dropped), re-stamp `record_id`s. `review` snapshots the records first (`pre_repair_snapshot`). `critique` clears `forced_critique`. Tool usage is counted in `tool_counts`.
 
-**tool_targeted_fix:** resolves target record by `args.record_index`; anchor = record's other non-null fields; stall tracking — if the fix returns an unchanged value once (`MAX_FIX_STALLS=1`), the field is marked stalled and further fixes on it are refused (stall keys are `field` for single-record and `record_index:field` for multi-record, so one stalled record never blocks another).
+**review_repair:** one-shot reviewer-driven repair pass. Builds issues from stamped reviewer verdicts (reject → delete record; flag → re-extract the field), runs `agentic_repair` once, re-runs `agentic_review`, and keeps the repaired records only if the verdicts strictly improved (`verdicts_improved`); otherwise restores `pre_repair_snapshot`. Sets `review_repair_used=True` either way.
 
-**accept_gate:** blocks accept when `AGENT_MIN_CONFIDENCE > 0` and current critique confidence < threshold → bounce back to decide with `block_reason`. Stale critique (data changed since critique) never blocks.
+**finalize:** runs the quote check (`_quote_check_records`: mutation-shaped first-field values must have their position present in the text; other values must appear verbatim under loose normalization) and `_finalize`: failing records are quarantined (kept in output with `_quarantine_reason`: reviewer flag/reject, error, quote check, or mutation schema violation), survivors are accepted. Budget halts set `finish_reason="step budget exhausted (N steps)"`.
 
-**accept:** runs anti-hallucination verification (§8.10) against the **raw extracted values** first, dropping bad records; then deterministic normalization (§8.11) is applied to the surviving records; zero surviving records → `status="rejected"`, `stop_reason="zero_yield"`, unverified records kept on the paper for visibility; otherwise `status="accepted"`, then terminal reviewer stamps per-record `_reviewer_verdict/_reviewer_note/_review_issues` keys (kept in output JSON; `flag`/`reject` also set `error` text).
-
-**force_stop:** maps stop_reason → status (`*_budget_exhausted` → `force_stopped`, `agent_rejected` → `rejected`, else `failed`); keeps best-effort `extracted_data`; sets `error="[status] reason — best-effort result kept"`.
+**run_paper_agent** returns `(status, records, error, job_steps)`: `no_full_text` → `("failed", [], "no_full_text")` with no LLM call; graph exception → `("failed", [], "agentic graph error: …")`; cancelled → `("failed", [], "cancelled")`; success → `("accepted", accepted + quarantined, finish_reason)`. Status strings are the lowercase `PaperStatus` enum values.
 
 ### 8.10 Anti-hallucination verification (`engine/verify.py`) — runs FIRST, on raw extracted values
 Applied at accept, **before any normalization**, so checks run against exactly what the LLM extracted from the full text:
@@ -621,27 +612,28 @@ Applied to the records that survived §8.10, before the terminal reviewer and ou
 - Duplicate records dropped by identity key (first field's normalized value).
 - Whitespace collapse on all string values.
 
-### 8.12 Run strategy (`pipeline/run_strategy.py`)
+### 8.12 Orchestrator (`pipeline/orchestrator.py`)
 ```
-async def run(state, context, input):        # executed as an asyncio task
+async def execute_run(state, context, input):   # executed as an asyncio task
     persist run row; emit run start
     if input is query:
         status=RANKING; variants = reformulate_query(query)   # fixed, failure → [query]
         pool = pubmed.search(variants, limit = N * SEARCH_POOL_MULTIPLIER)
-        status=RANKING; selected = ranker.rank(pool, goal, query, target = N + 2)   # +2 fetch-failure buffer
+        selected = rank_papers(client, state, pool, target = N + 2)   # +2 fetch-failure buffer
         status=FETCHING; fetch full text for selected (semaphore FETCH_CONCURRENCY)
-        drop papers without full text; backfill from buffer; trim to N
+        trim to N; record failed fetches as per-paper FAILED rows
     else:  # pdf
         papers = uploaded PDFs (full_text already set)
     status=EXTRACTING
-    job_step_count = 0
     for paper in papers (sequential; check cancel between papers):
-        accepted, job_step_count = graph.ainvoke(initial state)   # one agent loop per paper
+        status, records, error, job_steps = run_paper_agent(state, context, paper)
+        if ka_settings.enabled and records:
+            records = _run_knowledge_agent_for_paper(state, context, paper, records)
         persist paper row with status/records/error
     write accepted records to dataset (if dataset_name)
     status=COMPLETED (or FAILED on fatal error / CANCELLED)
 ```
-Sequential per-paper processing keeps `job_step_count` meaningful and bounds LLM concurrency; fetches inside the loop are already done for the query path, and PDF runs skip fetching entirely.
+Sequential per-paper processing bounds LLM concurrency; fetches for the query path are already done before extraction, and PDF runs skip fetching entirely. The Knowledge Agent (`app/knowledge_agent/`, disabled by default) runs after first-pass extraction per paper when enabled.
 
 ---
 
@@ -678,8 +670,8 @@ No framework, no build step, no styling framework beyond minimal CSS.
 4. **Domain system** — `domain/domains.py`, `packs/virology.yaml`; test detection.
 5. **Prompts** — `engine/prompts.py` exactly as §8.8.
 6. **Ingestion** — `pdf_text.py`, `sources/pubmed.py`, `fetcher.py`, `engine/ranker.py`.
-7. **Agent graph** — `engine/extract.py`, `critique.py`, `normalize.py`, `verify.py`, `graph.py`.
-8. **Run strategy + APIs** — `pipeline/run_strategy.py`, `api/runs.py`, `api/datasets.py`; wire into `main.py`.
+7. **Agent graph** — `agent/agent_tools.py`, `agent/extraction_agent.py` (LangGraph decide → tool_execute → finalize).
+8. **Orchestrator + APIs** — `pipeline/orchestrator.py`, `api/runs.py`, `api/datasets.py`; wire into `main.py`.
 9. **Test page** — `testpage/`.
 10. **Validate** — see §13.
 
@@ -693,7 +685,7 @@ No framework, no build step, no styling framework beyond minimal CSS.
 - Dataset: register → run with `dataset_name` → rows in `ds_{name}`; unknown name → 400.
 - Cancel mid-run → status `cancelled`, no further LLM calls.
 - `log_prompts=true` run → `llm_calls` rows populated.
-- Loop protection: force a low-quality extraction (tiny max_tokens) → budget exhaustion → `force_stopped` with best-effort records.
+- Loop protection: force a low-quality extraction (tiny max_tokens) → budget exhaustion → accepted with `finish_reason="step budget exhausted (N steps)"` and best-effort records.
 
 ---
 
@@ -713,6 +705,7 @@ No framework, no build step, no styling framework beyond minimal CSS.
 13. **No curation**: reviewer verdicts are stamped into the JSON output only; dataset writes are append-only.
 14. **No migration** of stormcutter data; fresh schema.
 15. **Verify-then-normalize order**: anti-hallucination verification runs on the raw extracted values first (checks what the LLM actually produced against the full text); deterministic normalization runs only on records that passed verification.
+16. **Single extraction path**: Approach A (single long-context pipeline) was removed; the LangGraph decide-loop agent (`app/agent/`) is the only extraction engine, and `run_round.py --approach` remains only as a dataset-naming convention.
 
 ## 15. Phase 2 (out of scope now)
 MCP wrapping: expose `run_extraction_pdf`, `run_extraction_query`, `get_run`, `get_run_events`, `get_run_results`, `create_dataset`, `list_datasets`, `get_records` as MCP tools over Streamable HTTP from the same FastAPI app; decide auth/API-key story then.

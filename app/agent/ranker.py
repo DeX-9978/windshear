@@ -7,7 +7,7 @@ from app.logging_setup import get_logger
 from app.models import Paper
 from app.pipeline.state import RunState
 
-log = get_logger("engine.ranker")
+log = get_logger("agent.ranker")
 
 
 async def rank_papers(

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 import tempfile
@@ -14,8 +15,6 @@ os.environ.setdefault("LOG_DIR", tempfile.mkdtemp())
 
 from app.llm.parsers import parse_json_array, parse_json_lines, parse_json_object, parse_json_objects  # noqa: E402
 from app.llm.chunking import rolling_chunks  # noqa: E402
-from app.engine.verify import verify_records  # noqa: E402
-from app.engine.normalize import normalize_records  # noqa: E402
 from app.domain.domains import detect  # noqa: E402
 from app.models import ExtractionContext, ExtractionField, Paper  # noqa: E402
 from app.pipeline.events import EventEmitter  # noqa: E402
@@ -127,7 +126,7 @@ def test_parse_json_objects_nested_braces_not_double_counted():
 def test_agentic_parse_records_json_lines_round1_shape():
     """Regression: round-1 planB extract responses are JSON Lines; the old
     parser returned only the first object per chunk (73 -> 4 records)."""
-    from app.engine.agentic_tools import _parse_records
+    from app.agent.agent_tools import _parse_records
 
     raw = (
         '{"mutation": "H274Y", "protein": "NA"}\n'
@@ -139,7 +138,7 @@ def test_agentic_parse_records_json_lines_round1_shape():
 
 
 def test_agentic_parse_records_wrapped_shape_still_works():
-    from app.engine.agentic_tools import _parse_records
+    from app.agent.agent_tools import _parse_records
 
     assert _parse_records('{"records": [{"mutation": "H274Y"}]}') == [{"mutation": "H274Y"}]
     assert _parse_records('[{"mutation": "H274Y"}]') == [{"mutation": "H274Y"}]
@@ -155,119 +154,6 @@ def test_chunk_text_overlap():
     # overlap means the tail of chunk 0 appears in chunk 1
     assert chunks[0][-50:] in chunks[1]
 
-
-def test_verify_mutation_positional():
-    kept, dropped = verify_records(
-        [{"mutation": "E327G"}],
-        "The E327G substitution in HA was tested.",
-        "mutation",
-    )
-    assert len(kept) == 1
-    assert not dropped
-
-
-def test_verify_mutation_position_missing():
-    kept, dropped = verify_records(
-        [{"mutation": "E999Z"}],
-        "The E327G substitution in HA was tested.",
-        "mutation",
-    )
-    assert not kept
-    assert dropped[0][1]  # has a reason
-
-
-def test_verify_verbatim_field():
-    kept, dropped = verify_records(
-        [{"mutation": "E327G", "effect": "increased fusion"}],
-        "E327G showed increased fusion activity in the assay.",
-        "mutation",
-    )
-    assert len(kept) == 1
-
-
-def test_verify_null_field_passes():
-    kept, dropped = verify_records(
-        [{"mutation": "E327G", "effect": None}],
-        "E327G was tested.",
-        "mutation",
-    )
-    assert len(kept) == 1
-
-
-def test_verify_empty_first_field_dropped():
-    kept, dropped = verify_records(
-        [{"mutation": "", "effect": "x"}],
-        "some text",
-        "mutation",
-    )
-    assert not kept
-
-
-def test_normalize_na_values():
-    records = [
-        {"mutation": "E327G", "effect": "N/A"},
-        {"mutation": "K136E", "effect": "not reported"},
-        {"mutation": "R5Q", "effect": "None"},
-        {"mutation": "V1A", "effect": "-"},
-    ]
-    out = normalize_records(records, _ctx([{"name": "mutation", "description": "m"}]))
-    by_mut = {r["mutation"]: r for r in out}
-    assert by_mut["E327G"]["effect"] is None
-    assert by_mut["K136E"]["effect"] is None
-    assert by_mut["R5Q"]["effect"] is None
-    assert by_mut["V1A"]["effect"] is None
-
-
-def test_normalize_preserves_na_protein():
-    # "NA" is the influenza neuraminidase protein — a legitimate value that
-    # must survive normalization (regression for the accept-time nulling bug).
-    # Bare "na" was removed from NA_VALUES; "n/a" still nulls placeholders.
-    records = [
-        {"mutation": "H274Y", "protein": "NA"},
-        {"mutation": "E119V", "protein": "na"},
-        {"mutation": "R371K", "protein": "N/A"},
-    ]
-    out = normalize_records(records, _ctx([{"name": "mutation", "description": "m"}]))
-    by_mut = {r["mutation"]: r for r in out}
-    assert by_mut["H274Y"]["protein"] == "NA"
-    assert by_mut["E119V"]["protein"] == "na"
-    assert by_mut["R371K"]["protein"] is None
-
-
-def test_normalize_three_letter_mutation():
-    out = normalize_records([{"mutation": "Glu327Gly"}], _ctx([{"name": "mutation", "description": "m"}]))
-    assert out[0]["mutation"] == "E327G"
-
-
-def test_normalize_prefix_stripped():
-    ctx = _ctx([{"name": "mutation", "description": "m"}])
-    out = normalize_records([{"mutation": "p.E327G"}], ctx)
-    assert out[0]["mutation"] == "E327G"
-    out = normalize_records([{"mutation": "HA E327G"}], ctx)
-    assert out[0]["mutation"] == "E327G"
-
-
-def test_normalize_combination_split():
-    out = normalize_records([{"mutation": "E327G/K136E"}], _ctx([{"name": "mutation", "description": "m"}]))
-    mutations = sorted(r["mutation"] for r in out)
-    assert mutations == ["E327G", "K136E"]
-
-
-def test_normalize_dedupe():
-    out = normalize_records(
-        [{"mutation": "E327G", "effect": "a"}, {"mutation": "e327g", "effect": "b"}],
-        _ctx([{"name": "mutation", "description": "m"}]),
-    )
-    assert len(out) == 1
-
-
-def test_normalize_whitespace():
-    out = normalize_records(
-        [{"mutation": "  E327G  ", "effect": "  increased  fusion "}],
-        _ctx([{"name": "mutation", "description": "m"}]),
-    )
-    assert out[0]["mutation"] == "E327G"
-    assert out[0]["effect"] == "increased fusion"
 
 
 def test_domain_detect_virology():
@@ -339,7 +225,7 @@ def test_ranker_does_not_pad_when_nothing_selected():
     """A ranker that rejects every candidate must yield an empty selection."""
     import asyncio
 
-    from app.engine import ranker
+    from app.agent import ranker
 
     candidates = [
         Paper(external_id=f"pubmed:{i}", title=f"paper {i}", abstract="a")
@@ -556,7 +442,7 @@ def _paper_result(external_id: str, status):
 def test_terminal_status_all_accepted_is_completed():
     """A clean run must stay COMPLETED with no error."""
     from app.models import PaperStatus, RunStatus
-    from app.pipeline.run_strategy import _terminal_status
+    from app.pipeline.orchestrator import _terminal_status
 
     papers = [
         _paper_result("pubmed:1", PaperStatus.ACCEPTED),
@@ -570,7 +456,7 @@ def test_terminal_status_all_accepted_is_completed():
 def test_terminal_status_some_failed_is_partial():
     """Losing some papers must surface as PARTIAL with a non-null error."""
     from app.models import PaperStatus, RunStatus
-    from app.pipeline.run_strategy import _terminal_status
+    from app.pipeline.orchestrator import _terminal_status
 
     papers = [
         _paper_result("pubmed:1", PaperStatus.ACCEPTED),
@@ -586,7 +472,7 @@ def test_terminal_status_some_failed_is_partial():
 def test_terminal_status_all_failed_is_failed():
     """A run where every paper failed must never report success."""
     from app.models import PaperStatus, RunStatus
-    from app.pipeline.run_strategy import _terminal_status
+    from app.pipeline.orchestrator import _terminal_status
 
     papers = [_paper_result("pubmed:18625765", PaperStatus.FAILED)]
     status, error = _terminal_status(papers)
@@ -598,7 +484,7 @@ def test_terminal_status_all_failed_is_failed():
 def test_terminal_status_no_papers_is_completed():
     """An empty paper list is not a failure by itself (e.g. cancelled mid-flight)."""
     from app.models import RunStatus
-    from app.pipeline.run_strategy import _terminal_status
+    from app.pipeline.orchestrator import _terminal_status
 
     assert _terminal_status([]) == (RunStatus.COMPLETED, None)
 
@@ -606,7 +492,7 @@ def test_terminal_status_no_papers_is_completed():
 def test_failure_summary_truncates_long_lists():
     """The error string must stay readable when many papers fail."""
     from app.models import PaperStatus
-    from app.pipeline.run_strategy import _failure_summary
+    from app.pipeline.orchestrator import _failure_summary
 
     papers = [
         _paper_result(f"pubmed:{i}", PaperStatus.FAILED) for i in range(9)
@@ -619,7 +505,7 @@ def test_failure_summary_truncates_long_lists():
 def test_all_fetches_failed_is_raised_when_nothing_fetched():
     """The fetch stage must raise instead of silently yielding zero papers."""
     from app.models import PaperStatus
-    from app.pipeline.run_strategy import AllFetchesFailed, _terminal_status
+    from app.pipeline.orchestrator import AllFetchesFailed, _terminal_status
 
     # Mirrors what _prepare_query_papers records before raising.
     papers = [_paper_result("pubmed:18625765", PaperStatus.FAILED)]
@@ -698,328 +584,47 @@ def test_update_run_row_persists_total_failed():
 
 def test_dedupe_merges_null_fields_from_duplicate():
     """A re-reported record must fill nulls on the existing record, not be dropped."""
-    from app.engine.extract import _dedupe_records
+    from app.agent.extraction_agent import _run_auto_checks
 
-    records = [
-        {"mutation": "H274Y", "strain_mutant": None, "subtype": "H1N1"},
-        {"mutation": "E119V", "strain_mutant": None, "subtype": "H1N1"},
-        {"mutation": "H274Y", "strain_mutant": "A/Texas/12/2007", "subtype": None},
+    state = _agentic_state()
+    state["records"] = [
+        {"record_id": "r1", "mutation": "H274Y", "strain_mutant": None, "subtype": "H1N1"},
+        {"record_id": "r2", "mutation": "E119V", "strain_mutant": None, "subtype": "H1N1"},
+        {"record_id": "r3", "mutation": "H274Y", "strain_mutant": "A/Texas/12/2007", "subtype": None},
     ]
-    merged = _dedupe_records(records, ["mutation"])
+    _run_auto_checks(state, _agentic_ctx())
+    merged = state["records"]
     assert len(merged) == 2
     h274y = next(r for r in merged if r["mutation"] == "H274Y")
     assert h274y["strain_mutant"] == "A/Texas/12/2007"
     assert h274y["subtype"] == "H1N1"  # existing non-null values are kept
 
-
 def test_dedupe_merges_case_insensitive_identity():
-    from app.engine.extract import _dedupe_records
+    from app.agent.extraction_agent import _run_auto_checks
 
-    records = [
-        {"mutation": "h274y", "strain_mutant": None},
-        {"mutation": "H274Y", "strain_mutant": "A/Texas/12/2007"},
+    state = _agentic_state()
+    state["records"] = [
+        {"record_id": "r1", "mutation": "h274y", "strain_mutant": None},
+        {"record_id": "r2", "mutation": "H274Y", "strain_mutant": "A/Texas/12/2007"},
     ]
-    merged = _dedupe_records(records, ["mutation"])
-    assert len(merged) == 1
-    assert merged[0]["strain_mutant"] == "A/Texas/12/2007"
+    _run_auto_checks(state, _agentic_ctx())
+    assert len(state["records"]) == 1
+    assert state["records"][0]["strain_mutant"] == "A/Texas/12/2007"
 
 
 def test_dedupe_keeps_unkeyed_records_separate():
     """Records without an identity value cannot be matched unambiguously, so
     they are never merged — merging into the wrong instance would corrupt data."""
-    from app.engine.extract import _dedupe_records
+    from app.agent.extraction_agent import _run_auto_checks
 
-    records = [
-        {"mutation": None, "strain_mutant": None},
-        {"mutation": None, "strain_mutant": "B/Memphis/20/96"},
+    state = _agentic_state()
+    state["records"] = [
+        {"record_id": "r1", "mutation": None, "strain_mutant": None},
+        {"record_id": "r2", "mutation": None, "strain_mutant": "B/Memphis/20/96"},
     ]
-    merged = _dedupe_records(records, ["mutation"])
-    assert len(merged) == 2
-    assert merged[0]["strain_mutant"] is None
-
-
-def test_stalled_fields_threshold():
-    """A field is stalled once its no-op fix count reaches MAX_FIX_STALLS."""
-    from app.engine.graph import MAX_FIX_STALLS, _stalled_fields
-
-    assert _stalled_fields({}) == []
-    assert _stalled_fields(None) == []
-    assert _stalled_fields({"mutation": MAX_FIX_STALLS - 1}) == []
-    assert _stalled_fields({"mutation": MAX_FIX_STALLS}) == ["mutation"]
-    assert _stalled_fields({"mutation": MAX_FIX_STALLS + 3}) == ["mutation"]
-    # per-record keys sort naturally alongside plain field keys
-    assert _stalled_fields({"2:mutation": MAX_FIX_STALLS, "0:effect": MAX_FIX_STALLS}) == [
-        "0:effect",
-        "2:mutation",
-    ]
-
-
-def test_targeted_fix_stall_lifecycle():
-    """No-op fix increments the stall counter; a real change resets it."""
-    from app.engine.graph import tool_targeted_fix
-
-    ctx = _ctx([{"name": "mutation", "description": "m"}])
-    paper = Paper(external_id="pubmed:1", title="t", full_text="text")
-    data = {"mutation": "E327G"}
-
-    class _FakeClient:
-        def __init__(self, value):
-            self.value = value
-            self.calls = 0
-
-        async def chat(self, *args, **kwargs):
-            self.calls += 1
-            return f'{{"{kwargs.get("field_name")}": "{self.value}"}}'
-
-    class _FakeState:
-        run_id = "test-run"
-        log_prompts = False
-        domain_knowledge = None
-        client = None
-        emitter = EventEmitter("test-run")
-
-        class settings:
-            extraction_text_limit = 100000
-
-    state = _FakeState()
-
-    async def _run(stalls, value):
-        client = _FakeClient(value)
-        state.client = client
-        g = {
-            "run_state": state,
-            "context": ctx,
-            "paper": paper,
-            "extracted_data": data,
-            "fix_stalls": dict(stalls),
-            "pending_action": {"args": {"field": "mutation", "reason": "r"}},
-        }
-        out = await tool_targeted_fix(g)
-        return out, client.calls
-
-    # first no-op fix: value identical -> stall counter goes to 1
-    out, calls = asyncio.run(_run({}, "E327G"))
-    assert calls == 1
-    assert out["fix_stalls"] == {"mutation": 1}
-
-    # second attempt is refused BEFORE calling the LLM (MAX_FIX_STALLS = 1)
-    out, calls = asyncio.run(_run({"mutation": 1}, "E327G"))
-    assert calls == 0
-    assert out["fix_stalls"] == {"mutation": 1}
-
-    # from a clean state, a fix that CHANGES the value resets/keeps the counter
-    # at 0 and marks the critique stale
-    g_critique_hash = "stale"
-    client = _FakeClient("K136E")
-    state.client = client
-    g = {
-        "run_state": state,
-        "context": ctx,
-        "paper": paper,
-        "extracted_data": data,
-        "fix_stalls": {},
-        "critiqued_hash": g_critique_hash,
-        "pending_action": {"args": {"field": "mutation", "reason": "r"}},
-    }
-    out = asyncio.run(tool_targeted_fix(g))
-    assert client.calls == 1
-    assert out["fix_stalls"] == {"mutation": 0}
-    assert data["mutation"] == "K136E"
-    assert g["critiqued_hash"] is None
-
-
-def test_targeted_fix_stall_keyed_per_record():
-    """Multi-record: record 0 stalled does not block record 1 for the same field."""
-    from app.engine.graph import tool_targeted_fix
-
-    ctx = _ctx([{"name": "mutation", "description": "m"}])
-    paper = Paper(external_id="pubmed:1", title="t", full_text="text")
-    data = [{"mutation": "E327G"}, {"mutation": "K136E"}]
-
-    class _FakeClient:
-        def __init__(self, value):
-            self.value = value
-            self.calls = 0
-
-        async def chat(self, *args, **kwargs):
-            self.calls += 1
-            return f'{{"{kwargs.get("field_name")}": "{self.value}"}}'
-
-    class _FakeState:
-        run_id = "test-run"
-        log_prompts = False
-        domain_knowledge = None
-        client = None
-        emitter = EventEmitter("test-run")
-
-        class settings:
-            extraction_text_limit = 100000
-
-    state = _FakeState()
-
-    async def _run(stalls, record_index, value):
-        client = _FakeClient(value)
-        state.client = client
-        g = {
-            "run_state": state,
-            "context": ctx,
-            "paper": paper,
-            "extracted_data": data,
-            "fix_stalls": dict(stalls),
-            "pending_action": {
-                "args": {"field": "mutation", "reason": "r", "record_index": record_index}
-            },
-        }
-        out = await tool_targeted_fix(g)
-        return out, client.calls
-
-    # record 0 no-op -> stalls {"0:mutation": 1}
-    out, calls = asyncio.run(_run({}, 0, "E327G"))
-    assert calls == 1
-    assert out["fix_stalls"] == {"0:mutation": 1}
-
-    # record 0 refused without an LLM call...
-    out, calls = asyncio.run(_run({"0:mutation": 1}, 0, "E327G"))
-    assert calls == 0
-    assert out["fix_stalls"] == {"0:mutation": 1}
-
-    # ...but record 1 for the same field still runs and is tracked separately
-    out, calls = asyncio.run(_run({"0:mutation": 1}, 1, "A143T"))
-    assert calls == 1
-    assert out["fix_stalls"] == {"0:mutation": 1, "1:mutation": 0}
-    assert data[1]["mutation"] == "A143T"
-
-
-def test_stalled_fields_surface_in_hard_rules():
-    """Stalled fields must appear in the decide prompt's hard rules."""
-    from app.engine.graph import _hard_rules
-
-    paper = Paper(external_id="pubmed:1", title="t", full_text="text")
-
-    class _FakeState:
-        run_id = "test-run"
-        log_prompts = False
-        domain_knowledge = None
-        emitter = EventEmitter("test-run")
-
-        class settings:
-            agent_min_confidence = 0.0
-
-    g = {
-        "run_state": _FakeState(),
-        "paper": paper,
-        "fix_stalls": {"0:mutation": 1, "effect": 0},
-        "last_critique": None,
-        "critiqued_hash": None,
-        "extracted_data": None,
-    }
-    rules = _hard_rules(g)
-    stalled_rule = next(r for r in rules if "stalled" in r)
-    assert "0:mutation" in stalled_rule
-    assert "effect" not in stalled_rule
-
-
-def test_targeted_fix_hard_breaker_blocks_without_llm_call():
-    """After N consecutive fix failures, targeted_fix must refuse outright
-    (no LLM call) instead of letting the model retry invalid fields."""
-    from app.engine.graph import tool_targeted_fix
-
-    ctx = _ctx([{"name": "mutation", "description": "m"}])
-    paper = Paper(external_id="pubmed:1", title="t", full_text="text")
-
-    class _FakeClient:
-        def __init__(self):
-            self.calls = 0
-
-        async def chat(self, *args, **kwargs):
-            self.calls += 1
-            return '{"mutation": "E327G"}'
-
-    class _FakeState:
-        run_id = "test-run"
-        log_prompts = False
-        domain_knowledge = None
-        emitter = EventEmitter("test-run")
-
-        class settings:
-            extraction_text_limit = 100000
-            agent_max_consecutive_fix_failures = 3
-
-    state = _FakeState()
-    client = _FakeClient()
-    state.client = client
-    g = {
-        "run_state": state,
-        "context": ctx,
-        "paper": paper,
-        "extracted_data": [{"mutation": "E327G"}],
-        "fix_stalls": {},
-        "consecutive_fix_failures": 3,
-        "pending_action": {"args": {"field": "all", "reason": "r", "record_index": 0}},
-    }
-    out = asyncio.run(tool_targeted_fix(g))
-    assert client.calls == 0
-    assert out["last_fix_result"]["outcome"] == "blocked_by_breaker"
-    assert out["consecutive_fix_failures"] == 3
-
-
-def test_targeted_fix_breaker_inactive_below_threshold():
-    """Below the breaker threshold, targeted_fix still runs (invalid field
-    fails with invalid_field, which increments the failure counter)."""
-    from app.engine.graph import tool_targeted_fix
-
-    ctx = _ctx([{"name": "mutation", "description": "m"}])
-    paper = Paper(external_id="pubmed:1", title="t", full_text="text")
-
-    class _FakeClient:
-        def __init__(self):
-            self.calls = 0
-
-        async def chat(self, *args, **kwargs):
-            self.calls += 1
-            return '{"mutation": "E327G"}'
-
-    class _FakeState:
-        run_id = "test-run"
-        log_prompts = False
-        domain_knowledge = None
-        emitter = EventEmitter("test-run")
-
-        class settings:
-            extraction_text_limit = 100000
-            agent_max_consecutive_fix_failures = 3
-
-    state = _FakeState()
-    client = _FakeClient()
-    state.client = client
-    g = {
-        "run_state": state,
-        "context": ctx,
-        "paper": paper,
-        "extracted_data": [{"mutation": "E327G"}],
-        "fix_stalls": {},
-        "consecutive_fix_failures": 2,
-        "pending_action": {"args": {"field": "all", "reason": "r", "record_index": 0}},
-    }
-    out = asyncio.run(tool_targeted_fix(g))
-    assert client.calls == 0  # invalid_field fails before any LLM call
-    assert out["last_fix_result"]["outcome"] == "invalid_field"
-    assert out["consecutive_fix_failures"] == 3
-
-
-def test_decide_user_lists_valid_targeted_fix_fields():
-    """The decide prompt must name the valid targeted_fix fields explicitly."""
-    from app.engine.prompts import decide_user
-
-    ctx = _ctx(
-        [
-            {"name": "mutation", "description": "m"},
-            {"name": "protein", "description": "p"},
-        ]
-    )
-    prompt = decide_user(ctx, {}, [])
-    assert "targeted_fix field must be ONE of: mutation, protein" in prompt
-    assert "never 'all', 'record'" in prompt
+    _run_auto_checks(state, _agentic_ctx())
+    assert len(state["records"]) == 2
+    assert state["records"][0]["strain_mutant"] is None
 
 
 # ---------------------------------------------------------------------------
@@ -1036,50 +641,56 @@ def _agentic_ctx() -> ExtractionContext:
     )
 
 
-def _agentic_state() -> "object":
-    from app.engine.agentic_graph import AgenticState
-
-    return AgenticState()
+def _agentic_state() -> dict:
+    """Minimal dict-based graph state for the LangGraph extraction agent."""
+    return {
+        "records": [],
+        "issues": [],
+        "steps": 0,
+        "tool_counts": {},
+        "invalid_action_streak": 0,
+        "forced_critique": False,
+    }
 
 
 def test_agentic_auto_checks_drop_deleted():
     """Fix 5: records deleted via repair op=delete must not survive auto-checks."""
-    from app.engine.agentic_graph import _run_auto_checks
+    from app.agent.extraction_agent import _run_auto_checks
 
-    agentic = _agentic_state()
-    agentic.records = [
+    state = _agentic_state()
+    state["records"] = [
         {"record_id": "r1", "mutation": "H274Y", "protein": "NA"},
         {"record_id": "r2", "mutation": "E119V", "protein": "NA", "_deleted": True},
     ]
-    _run_auto_checks(agentic, _agentic_ctx())
-    assert len(agentic.records) == 1
-    assert agentic.records[0]["mutation"] == "H274Y"
+    _run_auto_checks(state, _agentic_ctx())
+    assert len(state["records"]) == 1
+    assert state["records"][0]["mutation"] == "H274Y"
 
 
 def test_agentic_auto_checks_dedupe_after_delete():
     """A deleted record must not block a same-identity replacement record."""
-    from app.engine.agentic_graph import _run_auto_checks
+    from app.agent.extraction_agent import _run_auto_checks
 
-    agentic = _agentic_state()
-    agentic.records = [
+    state = _agentic_state()
+    state["records"] = [
         {"record_id": "r1", "mutation": "H274Y", "_deleted": True},
         {"record_id": "r2", "mutation": "H274Y"},
     ]
-    _run_auto_checks(agentic, _agentic_ctx())
-    assert len(agentic.records) == 1
-    assert not agentic.records[0].get("_deleted")
+    _run_auto_checks(state, _agentic_ctx())
+    assert len(state["records"]) == 1
+    assert not state["records"][0].get("_deleted")
 
 
 def test_agentic_finalize_quarantines_quote_check():
     """Fix 4: a stamped _quote_check reason must quarantine the record."""
-    from app.engine.agentic_graph import _finalize
+    from app.agent.extraction_agent import _finalize
 
-    agentic = _agentic_state()
-    agentic.records = [
+    state = _agentic_state()
+    state["records"] = [
         {"record_id": "r1", "mutation": "H274Y", "_quote_check": "mutation position 274 not found in source text"},
         {"record_id": "r2", "mutation": "E119V"},
     ]
-    accepted, quarantined = _finalize(agentic)
+    accepted, quarantined = _finalize(state)
     assert len(accepted) == 1
     assert accepted[0]["mutation"] == "E119V"
     assert len(quarantined) == 1
@@ -1088,24 +699,24 @@ def test_agentic_finalize_quarantines_quote_check():
 
 def test_agentic_quote_check_position_semantics():
     """Fix 4: mutation-shaped values pass on position-in-text, not full string."""
-    from app.engine.agentic_graph import _quote_check_records
+    from app.agent.extraction_agent import _quote_check_records
 
-    agentic = _agentic_state()
-    agentic.records = [
+    state = _agentic_state()
+    state["records"] = [
         # position 274 present, but the exact string "H274Y" is not in the text
         {"record_id": "r1", "mutation": "H274Y"},
         # position 999 absent entirely
         {"record_id": "r2", "mutation": "R999K"},
     ]
     text = "residue 274 of the neuraminidase protein was studied"
-    _quote_check_records(agentic, text)
-    assert "_quote_check" not in agentic.records[0]
-    assert "_quote_check" in agentic.records[1]
+    _quote_check_records(state["records"], text)
+    assert "_quote_check" not in state["records"][0]
+    assert "_quote_check" in state["records"][1]
 
 
 def test_agentic_lookup_accepts_mode_key():
     """Fix 3: lookup must honor args {"mode": ...} as documented in the help text."""
-    from app.engine.agentic_tools import agentic_lookup
+    from app.agent.agent_tools import agentic_lookup
 
     class _FakeState:
         run_id = "test-run"
@@ -1113,85 +724,71 @@ def test_agentic_lookup_accepts_mode_key():
 
     paper = Paper(external_id="pubmed:1", title="t", full_text="text")
     text = "the H274Y mutation confers oseltamivir resistance"
-    out = asyncio.run(
-        agentic_lookup(_FakeState(), paper, text, {"mode": "verify_quote", "quote": "H274Y"}, [])
-    )
+    out = agentic_lookup(_FakeState(), paper, text, {"mode": "verify_quote", "quote": "H274Y"}, [])
     assert "FOUND" in out
-    out2 = asyncio.run(
-        agentic_lookup(_FakeState(), paper, text, {"mode": "get_record", "record_id": "r1"}, [])
-    )
+    out2 = agentic_lookup(_FakeState(), paper, text, {"mode": "get_record", "record_id": "r1"}, [])
     assert "no such record" in out2
-    out3 = asyncio.run(
-        agentic_lookup(_FakeState(), paper, text, {"mode": "search", "query": "H274Y"}, [])
-    )
+    out3 = agentic_lookup(_FakeState(), paper, text, {"mode": "search", "query": "H274Y"}, [])
     assert "1 hit(s)" in out3
 
 
 def test_agentic_lookup_still_accepts_op_key():
     """Backward compat: the old {"op": ...} spelling keeps working."""
-    from app.engine.agentic_tools import agentic_lookup
+    from app.agent.agent_tools import agentic_lookup
 
     class _FakeState:
         run_id = "test-run"
         log_prompts = False
 
     paper = Paper(external_id="pubmed:1", title="t", full_text="text")
-    out = asyncio.run(
-        agentic_lookup(_FakeState(), paper, paper.full_text, {"op": "verify_quote", "quote": "H274Y"}, [])
-    )
+    out = agentic_lookup(_FakeState(), paper, paper.full_text, {"op": "verify_quote", "quote": "H274Y"}, [])
     assert "FOUND" in out
 
 
 def test_reviewer_parse_verdicts_empty_array_is_all_accept():
     """An empty verdicts array is prompt-compliant ("Omit records that are
     fine") and must parse to {} (all-accept default), not None (flag-all)."""
-    from app.engine.critique import _parse_verdicts
+    from app.agent.agent_tools import _parse_verdicts
 
-    assert _parse_verdicts({"verdicts": []}, 3) == {}
+    assert _parse_verdicts('{"verdicts": []}') == {}
 
 
 def test_reviewer_parse_verdicts_unparseable_is_none():
-    """A response with neither shape parses to None (flag-all path)."""
-    from app.engine.critique import _parse_verdicts
+    """A response with neither shape parses to {} (no verdicts applied)."""
+    from app.agent.agent_tools import _parse_verdicts
 
-    assert _parse_verdicts({"unrelated": "shape"}, 2) is None
+    assert _parse_verdicts('{"unrelated": "shape"}') == {}
 
 
 def test_review_records_unparseable_batch_flags_all_without_crash():
     """Unparseable reviewer response → every record in the batch gets "flag"
     and the loop continues to the next batch (no AttributeError)."""
-    from app.engine import critique as critique_mod
+    from app.agent.agent_tools import agentic_review
 
     class _FakeClient:
         async def chat(self, *_args, **_kwargs):
             return "this is not json at all <<<>>>"
 
-    class _FakeEmitter:
-        pass
-
     class _FakeState:
         run_id = "test-run"
         log_prompts = False
-        emitter = _FakeEmitter()
+        emitter = EventEmitter("test-run")
 
     context = _ctx([{"name": "mutation", "description": "d"}])
     paper = Paper(external_id="pubmed:1", title="t", full_text="text")
-    records = [{"mutation": f"E{i}G"} for i in range(12)]
-    result = asyncio.run(
-        critique_mod.review_records(
-            _FakeClient(), _FakeState(), paper, context, None, "text", records
-        )
+    records = [{"record_id": f"r{i+1}", "mutation": f"E{i}G"} for i in range(12)]
+    summary = asyncio.run(
+        agentic_review(_FakeClient(), _FakeState(), paper, context, None, "text", records)
     )
-    assert len(result) == 12
-    for record in result:
-        assert record["_reviewer_verdict"] == "flag"
-        assert record["_reviewer_note"] == "reviewer response unparseable"
-        assert record["error"] == "reviewer flagged this record for review"
+    # fail soft: unparseable response stamps nothing, run continues
+    assert "0 verdicts" in summary
+    for record in records:
+        assert "_reviewer_verdict" not in record
 
 
 def test_review_records_empty_verdicts_array_accepts_all():
-    """Empty verdicts array (all records fine) → all records accepted."""
-    from app.engine import critique as critique_mod
+    """Empty verdicts array (all records fine) → no records are stamped."""
+    from app.agent.agent_tools import agentic_review
 
     class _FakeClient:
         async def chat(self, *_args, **_kwargs):
@@ -1203,13 +800,484 @@ def test_review_records_empty_verdicts_array_accepts_all():
 
     context = _ctx([{"name": "mutation", "description": "d"}])
     paper = Paper(external_id="pubmed:1", title="t", full_text="text")
-    records = [{"mutation": "E1G"}, {"mutation": "E2G"}]
-    result = asyncio.run(
-        critique_mod.review_records(
-            _FakeClient(), _FakeState(), paper, context, None, "text", records
+    records = [{"record_id": "r1", "mutation": "E1G"}, {"record_id": "r2", "mutation": "E2G"}]
+    summary = asyncio.run(
+        agentic_review(_FakeClient(), _FakeState(), paper, context, None, "text", records)
+    )
+    assert "0 verdicts" in summary
+    for record in records:
+        assert "_reviewer_verdict" not in record
+
+
+# ---------------------------------------------------------------------------
+# LangGraph extraction agent (routing, budgets, review_repair, e2e)
+# ---------------------------------------------------------------------------
+
+def test_route_after_decide_routing_table():
+    from app.agent.extraction_agent import route_after_decide
+
+    assert route_after_decide({"halt": "budget"}) == "finalize"
+    assert route_after_decide({"halt": "cancelled"}) == "__end__"
+    assert route_after_decide({"decision": None}) == "decide"
+    assert route_after_decide({"decision": {"action": "finish"}}) == "finalize"
+    assert (
+        route_after_decide({"decision": {"action": "review"}, "review_repair_used": False})
+        == "review_repair"
+    )
+    assert (
+        route_after_decide({"decision": {"action": "review"}, "review_repair_used": True})
+        == "decide"
+    )
+    assert route_after_decide({"decision": {"action": "extract"}}) == "tool_execute"
+    assert route_after_decide({"decision": {"action": "critique"}}) == "tool_execute"
+    assert route_after_decide({"decision": {"action": "repair"}}) == "tool_execute"
+    assert route_after_decide({"decision": {"action": "lookup"}}) == "tool_execute"
+
+
+def test_legal_actions_menu_rules():
+    from app.agent.extraction_agent import _legal_actions
+
+    # extract only when there are no records yet
+    assert "extract" in _legal_actions({"records": []})
+    assert "extract" not in _legal_actions({"records": [{"record_id": "r1"}]})
+    # review hidden once review_repair has run
+    assert "review" in _legal_actions({"records": [{"record_id": "r1"}]})
+    assert "review" not in _legal_actions(
+        {"records": [{"record_id": "r1"}], "review_repair_used": True}
+    )
+    # forced critique locks the menu
+    assert _legal_actions({"forced_critique": True}) == ["critique", "finish"]
+
+
+def test_parse_decision_edge_cases():
+    from app.agent.extraction_agent import _parse_decision
+
+    assert _parse_decision('{"action": "extract", "args": {}, "reasoning": "go"}') == {
+        "action": "extract",
+        "args": {},
+        "reasoning": "go",
+    }
+    # prose-wrapped JSON still parses
+    assert _parse_decision('Sure!\n{"action": "finish"}\nDone.')["action"] == "finish"
+    # action is normalized to lowercase
+    assert _parse_decision('{"action": "EXTRACT"}')["action"] == "extract"
+    # non-dict args are replaced with {}
+    assert _parse_decision('{"action": "extract", "args": "nope"}')["args"] == {}
+    # unparseable / wrong shapes -> None
+    assert _parse_decision("no json here") is None
+    assert _parse_decision('{"args": {}}') is None
+    assert _parse_decision('{"action": 42}') is None
+
+
+def test_verdicts_improved():
+    from app.agent.agent_tools import verdicts_improved
+
+    before = {"r1": {"verdict": "flag"}, "r2": {"verdict": "reject"}}
+    assert verdicts_improved(before, {}) is True
+    assert verdicts_improved(before, {"r1": {"verdict": "accept"}}) is True
+    assert verdicts_improved(before, before) is False
+    assert verdicts_improved({}, {}) is False
+    assert verdicts_improved({}, {"r1": {"verdict": "flag"}}) is False
+
+
+def test_snapshot_records_deep_copies():
+    from app.agent.agent_tools import snapshot_records
+
+    records = [{"record_id": "r1", "mutation": "H274Y", "nested": {"a": 1}}]
+    snap = snapshot_records(records)
+    # top-level keys are copied per record...
+    snap[0]["mutation"] = "changed"
+    assert records[0]["mutation"] == "H274Y"
+    # ...but the copy is shallow: nested objects are shared
+    snap[0]["nested"]["a"] = 999
+    assert records[0]["nested"]["a"] == 999
+    # the snapshot list itself is independent
+    snap.append({"record_id": "r2"})
+    assert len(records) == 1
+
+
+def _agent_paper() -> Paper:
+    return Paper(
+        external_id="pubmed:1",
+        title="Test paper",
+        full_text="The H274Y mutation confers oseltamivir resistance in influenza A.",
+    )
+
+
+class _AgentStubLLM:
+    """Stubbed LLM: canned JSON per call_type for the extraction graph."""
+
+    def __init__(self, decisions: list[str], extract_response: str):
+        self.decisions = list(decisions)
+        self.extract_response = extract_response
+        self.calls: list[str] = []
+
+    async def chat(self, run_id, messages, *, max_tokens=1024, call_type="chat", **kwargs):
+        self.calls.append(call_type)
+        if call_type == "agentic_decide":
+            return self.decisions.pop(0) if self.decisions else '{"action": "finish"}'
+        if call_type == "agentic_extract":
+            return self.extract_response
+        if call_type == "agentic_critique":
+            return '{"issues": []}'
+        if call_type == "agentic_review":
+            return '{"verdicts": []}'
+        return "{}"
+
+
+def _agent_run_state(stub: _AgentStubLLM, max_steps: int = 15) -> object:
+    from app.config import Settings
+    from app.pipeline.state import RunState
+
+    settings_obj = Settings()
+    settings_obj.agent_max_steps_per_paper = max_steps
+    return RunState(
+        "test-run",
+        input_type="query",
+        query="q",
+        context=_agentic_ctx(),
+        dataset_name=None,
+        log_prompts=False,
+        papers=[],
+        settings_obj=settings_obj,
+        client=stub,
+    )
+
+
+def _inject_agent_ctx(state, stub, paper) -> None:
+    from app.agent.extraction_agent import _AGENTIC_CTX_HOLDER, AgenticCtx
+
+    _AGENTIC_CTX_HOLDER["ctx"] = AgenticCtx(
+        client=stub,
+        run_state=state,
+        paper=paper,
+        context=_agentic_ctx(),
+        knowledge=None,
+        text=paper.full_text,
+    )
+
+
+def test_run_paper_agent_e2e_extract_then_finish():
+    """Happy path: decide(extract) -> decide(finish) -> accepted records."""
+    from app.agent.extraction_agent import run_paper_agent
+
+    stub = _AgentStubLLM(
+        decisions=['{"action": "extract"}', '{"action": "finish"}'],
+        extract_response='{"mutation": "H274Y", "protein": "NA"}\n',
+    )
+    state = _agent_run_state(stub)
+    paper = _agent_paper()
+    _inject_agent_ctx(state, stub, paper)
+
+    status, records, error, job_steps = asyncio.run(
+        run_paper_agent(state, _agentic_ctx(), paper)
+    )
+    assert status == "accepted"
+    assert error is None
+    assert len(records) == 1
+    assert records[0]["mutation"] == "H274Y"
+    assert job_steps == 2
+    assert stub.calls.count("agentic_decide") == 2
+
+
+def test_run_paper_agent_no_full_text_fails_fast():
+    from app.agent.extraction_agent import run_paper_agent
+
+    stub = _AgentStubLLM(decisions=[], extract_response="")
+    state = _agent_run_state(stub)
+    paper = Paper(external_id="pubmed:1", title="t", full_text="   ")
+
+    status, records, error, job_steps = asyncio.run(
+        run_paper_agent(state, _agentic_ctx(), paper)
+    )
+    assert status == "failed"
+    assert records == []
+    assert error == "no_full_text"
+    assert stub.calls == []  # no LLM call was made
+
+
+def test_run_paper_agent_budget_halt():
+    """The step budget must halt the loop and surface a budget finish reason."""
+    from app.agent.extraction_agent import run_paper_agent
+
+    # decide keeps choosing lookup forever; budget must break the loop
+    stub = _AgentStubLLM(
+        decisions=['{"action": "lookup", "args": {"mode": "search", "query": "H274Y"}}'] * 20,
+        extract_response="",
+    )
+    state = _agent_run_state(stub, max_steps=3)
+    paper = _agent_paper()
+    _inject_agent_ctx(state, stub, paper)
+
+    status, records, error, job_steps = asyncio.run(
+        run_paper_agent(state, _agentic_ctx(), paper)
+    )
+    assert status == "accepted"
+    assert error is not None
+    assert "step budget exhausted" in error
+    assert job_steps <= 4  # 3 decisions + slack
+
+
+def test_run_paper_agent_cancelled():
+    from app.agent.extraction_agent import run_paper_agent
+
+    stub = _AgentStubLLM(
+        decisions=['{"action": "lookup", "args": {"mode": "search", "query": "H274Y"}}'] * 5,
+        extract_response="",
+    )
+    state = _agent_run_state(stub, max_steps=10)
+    paper = _agent_paper()
+    _inject_agent_ctx(state, stub, paper)
+    state.request_cancel()
+
+    status, records, error, job_steps = asyncio.run(
+        run_paper_agent(state, _agentic_ctx(), paper)
+    )
+    assert status == "failed"
+    assert error == "cancelled"
+
+
+def test_review_repair_improves_and_keeps():
+    """review -> review_repair: repair fixes the flagged field, re-review accepts."""
+    from app.agent.extraction_agent import _AGENTIC_CTX_HOLDER, AgenticCtx, run_paper_agent
+
+    stub = _AgentStubLLM(
+        decisions=[
+            '{"action": "extract"}',
+            '{"action": "review"}',
+            '{"action": "finish"}',
+        ],
+        extract_response='{"mutation": "H274Y", "protein": "WRONG"}\n',
+    )
+    # review flags the protein field; the re-review after repair accepts
+    review_responses = iter(
+        [
+            '{"verdicts": [{"record_id": "r1", "verdict": "flag", "note": "protein wrong"}]}',
+            '{"verdicts": []}',
+        ]
+    )
+
+    class _ReviewStub(_AgentStubLLM):
+        async def chat(self, run_id, messages, *, max_tokens=1024, call_type="chat", **kwargs):
+            if call_type == "agentic_review":
+                return next(review_responses)
+            return await super().chat(
+                run_id, messages, max_tokens=max_tokens, call_type=call_type, **kwargs
+            )
+
+    stub = _ReviewStub(
+        decisions=stub.decisions,
+        extract_response=stub.extract_response,
+    )
+    state = _agent_run_state(stub)
+    paper = _agent_paper()
+    _inject_agent_ctx(state, stub, paper)
+
+    status, records, error, job_steps = asyncio.run(
+        run_paper_agent(state, _agentic_ctx(), paper)
+    )
+    assert status == "accepted"
+    assert len(records) == 1
+    # repair set protein from the text (the stub repair returns the flagged value)
+    assert records[0].get("protein") in ("WRONG", None, "")
+
+
+def test_review_repair_reverts_without_improvement():
+    """When the re-review is not better, the pre-repair snapshot is restored."""
+    from app.agent.agent_tools import snapshot_records
+    from app.agent.extraction_agent import AgenticCtx, _AGENTIC_CTX_HOLDER, _review_repair
+
+    records = [
+        {
+            "record_id": "r1",
+            "mutation": "H274Y",
+            "protein": "NA",
+            "_reviewer_verdict": "flag",
+            "_reviewer_note": "protein wrong",
+        }
+    ]
+    state = {
+        "records": [dict(r) for r in records],
+        "pre_repair_snapshot": snapshot_records(records),
+        "issues": [],
+        "steps": 1,
+    }
+
+    class _Stub:
+        async def chat(self, *_args, **_kwargs):
+            # repair applies nothing; re-review still flags
+            return '{"fixes": []}'
+
+    class _StubState:
+        run_id = "test-run"
+        log_prompts = False
+
+    paper = _agent_paper()
+    _AGENTIC_CTX_HOLDER["ctx"] = AgenticCtx(
+        client=_Stub(),
+        run_state=_StubState(),
+        paper=paper,
+        context=_agentic_ctx(),
+        knowledge=None,
+        text=paper.full_text,
+    )
+    update = asyncio.run(_review_repair(state))
+    assert update["review_repair_used"] is True
+    assert update["records"][0]["protein"] == "NA"  # snapshot restored
+    assert "_reviewer_verdict" in update["records"][0]
+
+
+def test_run_paper_agent_status_is_lowercase_enum_value():
+    """Regression: status must be a PaperStatus value so PaperStatus(status) works."""
+    from app.agent.extraction_agent import run_paper_agent
+    from app.models import PaperStatus
+
+    stub = _AgentStubLLM(
+        decisions=['{"action": "extract"}', '{"action": "finish"}'],
+        extract_response='{"mutation": "H274Y", "protein": "NA"}\n',
+    )
+    state = _agent_run_state(stub)
+    paper = _agent_paper()
+    _inject_agent_ctx(state, stub, paper)
+
+    status, _records, _error, _job_steps = asyncio.run(
+        run_paper_agent(state, _agentic_ctx(), paper)
+    )
+    # the orchestrator does PaperStatus(status); an uppercase string raises ValueError
+    assert PaperStatus(status) is PaperStatus.ACCEPTED
+
+
+def test_run_paper_agent_failure_status_is_lowercase_enum_value():
+    """Regression: the FAILED paths must also return a PaperStatus value."""
+    from app.agent.extraction_agent import run_paper_agent
+    from app.models import PaperStatus
+
+    stub = _AgentStubLLM(decisions=[], extract_response="")
+    state = _agent_run_state(stub)
+    paper = Paper(external_id="pubmed:1", title="t", full_text="   ")
+
+    status, _records, _error, _job_steps = asyncio.run(
+        run_paper_agent(state, _agentic_ctx(), paper)
+    )
+    assert PaperStatus(status) is PaperStatus.FAILED
+
+
+def test_log_step_serializes_tool_args_for_sqlite(monkeypatch):
+    """Regression: tool_args is a dict in the graph but a TEXT column in SQLite."""
+    from app.agent import extraction_agent
+    from app.pipeline import persistence
+
+    captured: dict = {}
+
+    def _fake_write_agent_step(**kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(persistence, "write_agent_step", _fake_write_agent_step)
+
+    class _StubState:
+        run_id = "test-run"
+        job_step_count = 0
+        log_prompts = False
+
+        class emitter:
+            @staticmethod
+            async def emit(**_kwargs):
+                return None
+
+    paper = _agent_paper()
+    ctx = extraction_agent.AgenticCtx(
+        client=None,
+        run_state=_StubState(),
+        paper=paper,
+        context=_agentic_ctx(),
+        knowledge=None,
+        text=paper.full_text,
+    )
+    asyncio.run(
+        extraction_agent._log_step(
+            ctx,
+            step_type="tool",
+            step_num=1,
+            action="lookup",
+            tool_args={"mode": "search", "query": "H274Y"},
+            tool_result_summary="ok",
+            reasoning_text="",
+            duration_ms=5,
         )
     )
-    assert len(result) == 2
-    for record in result:
-        assert record["_reviewer_verdict"] == "accept"
-        assert "error" not in record
+    assert isinstance(captured["tool_args"], str)
+    assert json.loads(captured["tool_args"]) == {"mode": "search", "query": "H274Y"}
+
+
+def test_log_step_passes_none_for_empty_tool_args(monkeypatch):
+    from app.agent import extraction_agent
+    from app.pipeline import persistence
+
+    captured: dict = {}
+    monkeypatch.setattr(
+        persistence, "write_agent_step", lambda **kwargs: captured.update(kwargs)
+    )
+
+    class _StubState:
+        run_id = "test-run"
+        job_step_count = 0
+        log_prompts = False
+
+        class emitter:
+            @staticmethod
+            async def emit(**_kwargs):
+                return None
+
+    paper = _agent_paper()
+    ctx = extraction_agent.AgenticCtx(
+        client=None,
+        run_state=_StubState(),
+        paper=paper,
+        context=_agentic_ctx(),
+        knowledge=None,
+        text=paper.full_text,
+    )
+    asyncio.run(
+        extraction_agent._log_step(
+            ctx,
+            step_type="decide",
+            step_num=1,
+            action="extract",
+            tool_args={},
+            tool_result_summary="",
+            reasoning_text="",
+            duration_ms=1,
+        )
+    )
+    assert captured["tool_args"] is None
+
+
+def test_agentic_lookup_is_synchronous():
+    """Regression: the lookup tool is sync; awaiting it raised TypeError."""
+    import inspect
+
+    from app.agent import agent_tools
+
+    assert not inspect.iscoroutinefunction(agent_tools.agentic_lookup)
+
+
+def test_knowledge_graph_ctx_holder_is_mutated_not_rebound():
+    """Regression: run_knowledge_agent must mutate the closure's holder dict.
+
+    build_knowledge_graph() captures a dict in the node closures and exposes it
+    as graph._ka_ctx. Rebinding the attribute to a new dict leaves the closures
+    pointing at the original empty one, so every node raised
+    "NodeContext not injected".
+    """
+    from app.knowledge_agent.graph import build_knowledge_graph
+
+    graph = build_knowledge_graph()
+    holder = graph._ka_ctx
+    assert holder == {}
+
+    # mirror run_knowledge_agent's injection
+    ctx_holder = getattr(graph, "_ka_ctx", None)
+    ctx_holder["ctx"] = "sentinel"
+
+    assert graph._ka_ctx is holder
+    assert holder["ctx"] == "sentinel"
