@@ -1281,3 +1281,295 @@ def test_knowledge_graph_ctx_holder_is_mutated_not_rebound():
 
     assert graph._ka_ctx is holder
     assert holder["ctx"] == "sentinel"
+
+def test_chat_tools_sends_bearer_authorization_header():
+    """Regression: chat_tools must send the real API key, not a placeholder.
+
+    The header was hardcoded to a literal six-asterisk string, so every
+    knowledge-agent navigator call got HTTP 401 and could never invoke a tool.
+    """
+    import asyncio
+
+    import httpx
+
+    from app.config import settings
+    from app.llm.client import LLMClient
+
+    seen: dict[str, str | None] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["auth"] = request.headers.get("authorization")
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": "{}"}, "finish_reason": "stop"}
+                ],
+                "usage": {"total_tokens": 1},
+            },
+        )
+
+    original_key = settings.llm_api_key
+    settings.llm_api_key = "unit-test-key"
+    try:
+        client = LLMClient()
+
+        async def call() -> None:
+            client._get_client()._transport = httpx.MockTransport(handler)
+            await client.chat_tools(
+                None, [{"role": "user", "content": "hi"}], [], max_tokens=16
+            )
+
+        asyncio.run(call())
+    finally:
+        settings.llm_api_key = original_key
+
+    assert seen["auth"] == "Bearer unit-test-key"
+
+
+def test_llm_client_uses_one_http_client_per_event_loop():
+    """Regression: a shared httpx client breaks across throwaway event loops.
+
+    The knowledge agent drives the async client from a fresh asyncio.run loop
+    per call. httpx pools keep-alive connections bound to the loop that opened
+    them, so reusing one client raised "Event loop is closed" on every other
+    call. Each loop must get its own client, and closing one loop's client must
+    not disturb another's.
+    """
+    import asyncio
+
+    from app.llm.client import LLMClient
+
+    client = LLMClient()
+
+    async def grab() -> object:
+        return client._get_client()
+
+    first = asyncio.run(grab())
+    second = asyncio.run(grab())
+    assert first is not second, "each event loop must get its own AsyncClient"
+
+    async def same_loop_twice() -> tuple[object, object]:
+        return client._get_client(), client._get_client()
+
+    a, b = asyncio.run(same_loop_twice())
+    assert a is b, "the same loop must reuse its client"
+
+    async def close_current() -> None:
+        await client.aclose_current_loop()
+
+    asyncio.run(close_current())
+    assert len(client._clients) == 0, "closing a loop's client must evict it"
+
+
+def test_llm_io_bridge_survives_repeated_event_loops():
+    """Regression: call_llm_json must work across many throwaway loops.
+
+    Mirrors the knowledge agent's sync bridge: each call runs asyncio.run on a
+    new loop. Before the per-loop client fix, alternating calls failed with
+    RuntimeError: Event loop is closed.
+    """
+    import httpx
+
+    from app.knowledge_agent.llm_io import call_llm_json
+    from app.llm.client import LLMClient
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": '{"ok": true}'}, "finish_reason": "stop"}
+                ],
+                "usage": {"total_tokens": 1},
+            },
+        )
+
+    client = LLMClient()
+    original = client._get_client
+
+    def patched():
+        bound = original()
+        if not isinstance(bound._transport, httpx.MockTransport):
+            bound._transport = httpx.MockTransport(handler)
+        return bound
+
+    client._get_client = patched  # type: ignore[method-assign]
+
+    schema = {
+        "type": "object",
+        "required": ["ok"],
+        "properties": {"ok": {"type": "boolean"}},
+    }
+    for i in range(5):
+        assert call_llm_json(client, None, "hi", schema, max_tokens=16, call_type=f"t{i}") == {
+            "ok": True
+        }
+    assert len(client._clients) == 0, "the bridge must release each loop's client"
+
+def test_router_increments_reformulations_so_the_loop_terminates(monkeypatch):
+    """Regression: the router must count the reformulations it asks for.
+
+    can_reformulate compares the counter against max_reformulations, but the
+    counter was never incremented, so the router kept choosing "reformulate"
+    until LangGraph raised GraphRecursionError (recursion limit 50).
+    """
+    from app.knowledge_agent import nodes as ka_nodes
+
+    class _Cfg:
+        max_steps_per_question = 8
+        max_reformulations = 2
+        max_tokens_router = 64
+        temperature = 0.0
+
+    class _Prompts:
+        def render(self, *a, **k):
+            return "prompt"
+
+    class _Ctx:
+        config = _Cfg()
+        prompts = _Prompts()
+        client = None
+        run_id = "r"
+        paper_id = "p"
+
+    monkeypatch.setattr(
+        ka_nodes,
+        "call_llm_json",
+        lambda *a, **k: {"decision": "reformulate", "reason": "try again"},
+    )
+
+    state = {
+        "question_id": "q",
+        "field_path": "f",
+        "question": "?",
+        "steps_used": 3,
+        "reformulations": 0,
+        "verification": {"supported": False, "right_entity": False},
+        "attempts": [],
+    }
+
+    out = ka_nodes.router_node(state, _Ctx())
+    assert out["decision"] == "reformulate"
+    assert out["reformulations"] == 1, "the router must count its own reformulation"
+    assert len(out["attempts"]) == 1
+
+    # Second reformulation is still allowed (max is 2).
+    state.update(out)
+    out2 = ka_nodes.router_node(state, _Ctx())
+    assert out2["decision"] == "reformulate"
+    assert out2["reformulations"] == 2
+
+    # Third is refused by the code-side budget guard, so the loop terminates.
+    state.update(out2)
+    out3 = ka_nodes.router_node(state, _Ctx())
+    assert out3["decision"] == "give_up"
+    assert "reformulations" not in out3, "must not increment when not reformulating"
+
+
+def test_repair_skipped_issue_is_dropped_so_the_loop_terminates():
+    """Regression: a skipped repair must clear the issue.
+
+    agentic_repair used to return only the *applied* keys, so an issue the LLM
+    adjudicated as "skipped" (the text does not state the value) stayed open
+    forever. The decide node then re-offered repair every step until the budget
+    ran out, ending the paper with "step budget exhausted (N steps)".
+    """
+    from app.agent.agent_tools import agentic_repair
+    from app.agent.extraction_agent import _AGENTIC_CTX_HOLDER, AgenticCtx, _tool_execute
+
+    class _Stub:
+        async def chat(self, *_args, **_kwargs):
+            return (
+                '{"fixes": [{"record_id": "r1", "field": "strain_mutant",'
+                ' "op": "set", "status": "skipped",'
+                ' "reason": "text is inconsistent"}]}'
+            )
+
+    class _StubState:
+        run_id = "test-run"
+        log_prompts = False
+
+    paper = _agent_paper()
+    records = [{"record_id": "r1", "mutation": "H274Y", "strain_mutant": None}]
+    issues = [
+        {
+            "record_id": "r1",
+            "field": "strain_mutant",
+            "op": "set",
+            "issue": "truncated",
+        }
+    ]
+
+    resolved, summary = asyncio.run(
+        agentic_repair(
+            _Stub(), _StubState(), paper, _agentic_ctx(), None, paper.full_text,
+            records, issues,
+        )
+    )
+    assert resolved == {("r1", "strain_mutant", "set")}, "a skip is a resolution"
+    assert "skipped 1" in summary
+    assert records[0]["strain_mutant"] is None, "a skip must not mutate the record"
+
+    # End to end through the node: the issue must be gone from the state.
+    _AGENTIC_CTX_HOLDER["ctx"] = AgenticCtx(
+        client=_Stub(),
+        run_state=_StubState(),
+        paper=paper,
+        context=_agentic_ctx(),
+        knowledge=None,
+        text=paper.full_text,
+    )
+    state = {
+        "records": records,
+        "issues": issues,
+        "steps": 1,
+        "decision": {"action": "repair", "args": {}, "reasoning": ""},
+        "tool_counts": {},
+    }
+    update = asyncio.run(_tool_execute(state))
+    assert update["issues"] == [], "the skipped issue must not stay open"
+
+
+def test_repair_that_resolves_nothing_is_dropped_after_two_stalls():
+    """A repair returning no usable fixes must not loop forever either."""
+    from app.agent.extraction_agent import _AGENTIC_CTX_HOLDER, AgenticCtx, _tool_execute
+
+    class _Stub:
+        async def chat(self, *_args, **_kwargs):
+            return '{"fixes": []}'
+
+    class _StubState:
+        run_id = "test-run"
+        log_prompts = False
+
+    paper = _agent_paper()
+    _AGENTIC_CTX_HOLDER["ctx"] = AgenticCtx(
+        client=_Stub(),
+        run_state=_StubState(),
+        paper=paper,
+        context=_agentic_ctx(),
+        knowledge=None,
+        text=paper.full_text,
+    )
+    issues = [
+        {"record_id": "r1", "field": "strain_mutant", "op": "set", "issue": "x"}
+    ]
+    state = {
+        "records": [{"record_id": "r1", "mutation": "H274Y"}],
+        "issues": list(issues),
+        "steps": 1,
+        "decision": {"action": "repair", "args": {}, "reasoning": ""},
+        "tool_counts": {},
+        "repair_stalls": 0,
+    }
+
+    first = asyncio.run(_tool_execute(state))
+    assert first["issues"] == issues, "one stall keeps the issue for a retry"
+    assert state["repair_stalls"] == 1
+
+    state.update(first)
+    state["decision"] = {"action": "repair", "args": {}, "reasoning": ""}
+    second = asyncio.run(_tool_execute(state))
+    assert second["issues"] == [], "two stalls must drop the unresolved issue"
+

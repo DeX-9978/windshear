@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 
 from app.agent.extraction_agent import run_paper_agent
@@ -320,13 +321,20 @@ async def _run_knowledge_agent_for_paper(
 
     gaps = detect_gaps(records, context)
     if not gaps:
+        log.info(
+            "knowledge agent skip paper=%s reason=no_gaps records=%d",
+            paper.external_id,
+            len(records),
+        )
         return records
     log.info(
-        "knowledge agent start paper=%s gaps=%d policy=%s mode=%s",
+        "knowledge agent start paper=%s gaps=%d records=%d policy=%s mode=%s max_rounds=%d",
         paper.external_id,
         len(gaps),
+        len(records),
         ka_config.merge_policy,
         ka_config.mode,
+        ka_config.max_rounds,
     )
 
     field_schemas = {
@@ -340,6 +348,7 @@ async def _run_knowledge_agent_for_paper(
 
     qa_cache: dict = {}
     merged_records: list[dict] = []
+    ka_started = time.perf_counter()
     for idx, record in enumerate(records):
         record_gaps = [
             g
@@ -367,12 +376,22 @@ async def _run_knowledge_agent_for_paper(
             record_id=str(record.get("record_id", idx)),
         )
         log.info(
-            "knowledge agent merge paper=%s record=%s actions=%s",
+            "knowledge agent merge paper=%s record=%s actions=%s rounds=%s tool_calls=%s duration_ms=%d",
             paper.external_id,
             record.get("record_id", idx),
             report.summary(),
+            meta.get("rounds_used"),
+            json.dumps(meta.get("tool_calls", {}), sort_keys=True),
+            int((time.perf_counter() - ka_started) * 1000),
         )
         merged_records.append(merged)
+    log.info(
+        "knowledge agent done paper=%s records=%d gaps=%d duration_ms=%d",
+        paper.external_id,
+        len(merged_records),
+        len(gaps),
+        int((time.perf_counter() - ka_started) * 1000),
+    )
     return merged_records
 
 

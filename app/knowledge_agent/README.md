@@ -113,6 +113,19 @@ according to `KA_MERGE_POLICY`; every patched field carries provenance
 rationale). `not_found` leaves the field untouched and records it as checked;
 `conflicting` flags the field with all candidate values.
 
+## Logging
+
+Every node logs at INFO with a `ka ` prefix and `question_id=` /
+`field=` context: question built (mode + preview), planner terms, navigator
+per-tool-call (tool, args, step/budget, clipped result preview), reader
+answer + evidence count + confidence, verifier checks (quote check, schema,
+LLM verdict), router decision + budgets, and finalize status. The graph logs
+rounds, cache hits, retry queueing, and a final `ka done` meta line
+(rounds_used, tool call counts, status breakdown). Merge logs one line per
+field action (previous -> new, confidence). Value previews are truncated via
+`app.logging_setup.log_preview`; prompt bodies are never logged (per-run
+prompt transcripts live in `logs/agent/{run_id}.log`).
+
 ## Tests
 
 ```powershell

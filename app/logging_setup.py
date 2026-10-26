@@ -8,6 +8,7 @@ written separately by :mod:`app.llm.client`.
 
 from __future__ import annotations
 
+import json
 import logging
 import logging.handlers
 import sys
@@ -76,3 +77,24 @@ def configure_logging(level: str | None = None) -> None:
 def get_logger(name: str) -> logging.Logger:
     configure_logging()
     return logging.getLogger(f"windshear.{name}")
+
+
+def log_preview(value: object, limit: int = 120) -> str:
+    """Compact single-line preview of a value for structured log messages.
+
+    JSON-serializes (dicts/lists), stringifies scalars, collapses whitespace,
+    and clips with an ellipsis so log lines stay readable and bounded.
+    """
+    if value is None:
+        return "-"
+    if isinstance(value, (dict, list)):
+        try:
+            text = json.dumps(value, ensure_ascii=False, default=str)
+        except (TypeError, ValueError):
+            text = str(value)
+    else:
+        text = str(value)
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3] + "..."

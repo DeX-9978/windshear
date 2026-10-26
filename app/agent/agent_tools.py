@@ -18,13 +18,17 @@ import unicodedata
 
 from app.agent import prompts
 from app.llm.client import LLMClient, messages_from
-from app.logging_setup import get_logger
+from app.logging_setup import get_logger, log_preview
 from app.models import ExtractionContext, Paper
 from app.pipeline.state import RunState
 
 log = get_logger("agent.agent_tools")
 
 MUTATION_RE = re.compile(r"^[A-Z]\d+[A-Z]$")
+
+
+def _preview(value: object, limit: int = 120) -> str:
+    return log_preview(value, limit)
 
 PROTEIN_ENUM = ("HA", "NA", "M1", "M2", "NS1", "NS2", "NP", "PA", "PB1", "PB2")
 EFFECTS_ENUM = (
@@ -265,14 +269,20 @@ async def agentic_extract(
         for record in records:
             record["_chunk_index"] = index
         all_records.extend(records)
-        if len(chunks) > 1:
-            log.info(
-                "agentic extract chunk %d/%d -> %d records paper=%s",
-                index + 1,
-                len(chunks),
-                len(records),
-                paper.external_id,
-            )
+        log.info(
+            "agentic extract chunk=%d/%d records=%d total=%d paper=%s",
+            index + 1,
+            len(chunks),
+            len(records),
+            len(all_records),
+            paper.external_id,
+        )
+    log.info(
+        "agentic extract done paper=%s records=%d chunks=%d",
+        paper.external_id,
+        len(all_records),
+        len(chunks),
+    )
     summary = f"extracted {len(all_records)} records from {len(chunks)} chunk(s)"
     return all_records, summary
 
@@ -300,6 +310,16 @@ async def agentic_critique(
         log_prompts=state.log_prompts,
     )
     issues = _parse_issues(raw)
+    by_op: dict[str, int] = {}
+    for issue in issues:
+        by_op[issue["op"]] = by_op.get(issue["op"], 0) + 1
+    log.info(
+        "agentic critique done paper=%s issues=%d by_op=%s records=%d",
+        paper.external_id,
+        len(issues),
+        json.dumps(by_op, sort_keys=True),
+        len(records),
+    )
     return issues, f"critique found {len(issues)} issue(s)"
 
 
@@ -315,7 +335,12 @@ async def agentic_repair(
 ) -> tuple[set[tuple], str]:
     """ONE batched LLM call applying all open issues.
 
-    Returns (applied_issue_keys, summary). Records are mutated in place.
+    Returns (resolved_issue_keys, summary). Records are mutated in place.
+
+    ``resolved`` covers every issue the LLM adjudicated, i.e. applied *and*
+    skipped. A skipped issue is a final answer ("the text does not state this
+    value"), not a pending one, so the caller must drop it too — otherwise the
+    decide loop re-offers the same issue until the step budget runs out.
     """
     if not issues:
         return set(), "no open issues"
@@ -332,6 +357,8 @@ async def agentic_repair(
     )
     fixes = _parse_repair(raw)
     applied: set[tuple] = set()
+    resolved: set[tuple] = set()
+    skipped = 0
     for issue in issues:
         key = f"{issue['record_id']}|{issue['field']}|{issue['op']}"
         fix = fixes.get(key)
@@ -340,16 +367,39 @@ async def agentic_repair(
         record = by_id.get(issue["record_id"])
         if record is None:
             continue
+        issue_key = (issue["record_id"], issue["field"], issue["op"])
         if fix["status"] == "applied":
             _apply_fix(record, issue, fix)
-            applied.add((issue["record_id"], issue["field"], issue["op"]))
-        else:
+            applied.add(issue_key)
+            resolved.add(issue_key)
             log.info(
-                "agentic repair skipped %s: %s",
-                key,
+                "agentic repair applied record=%s field=%s op=%s value=%s",
+                issue["record_id"],
+                issue["field"],
+                issue["op"],
+                _preview(fix.get("value")),
+            )
+        else:
+            resolved.add(issue_key)
+            skipped += 1
+            log.info(
+                "agentic repair skipped record=%s field=%s op=%s reason=%s",
+                issue["record_id"],
+                issue["field"],
+                issue["op"],
                 fix.get("reason") or fix["status"],
             )
-    return applied, f"repair applied {len(applied)}/{len(issues)} issue(s)"
+    log.info(
+        "agentic repair done paper=%s applied=%d skipped=%d/%d",
+        paper.external_id,
+        len(applied),
+        skipped,
+        len(issues),
+    )
+    summary = f"repair applied {len(applied)}/{len(issues)} issue(s)"
+    if skipped:
+        summary += f", skipped {skipped} (no value in text)"
+    return resolved, summary
 
 
 def _apply_fix(record: dict, issue: dict, fix: dict) -> None:
@@ -394,6 +444,16 @@ async def agentic_review(
             record["_reviewer_note"] = verdict["note"]
     flagged = sum(1 for v in verdicts.values() if v["verdict"] == "flag")
     rejected = sum(1 for v in verdicts.values() if v["verdict"] == "reject")
+    accepted = sum(1 for v in verdicts.values() if v["verdict"] == "accept")
+    log.info(
+        "agentic review done paper=%s verdicts=%d accept=%d flag=%d reject=%d records=%d",
+        paper.external_id,
+        len(verdicts),
+        accepted,
+        flagged,
+        rejected,
+        len(records),
+    )
     return f"review: {len(verdicts)} verdicts ({flagged} flag, {rejected} reject)"
 
 
@@ -423,6 +483,11 @@ def agentic_lookup(
 ) -> str:
     """Code-only lookup tool: search / verify_quote / get_record."""
     mode = str(args.get("mode") or args.get("op") or "search")
+    log.info(
+        "agentic lookup mode=%s args=%s",
+        mode,
+        _preview({k: v for k, v in args.items() if k not in ("mode", "op")}),
+    )
     if mode == "search":
         query = str(args.get("query") or "")
         if not query:

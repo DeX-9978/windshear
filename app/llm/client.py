@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import weakref
 from collections import OrderedDict
 from datetime import datetime, timezone
 
@@ -71,7 +72,11 @@ class LLMClient:
 
     def __init__(self) -> None:
         self._usage = UsageTracker()
-        self._client = httpx.AsyncClient(timeout=settings.llm_timeout)
+        # One AsyncClient per event loop: the knowledge agent drives this client
+        # from short-lived loops (asyncio.run in worker threads), and httpx pools
+        # keep-alive connections bound to the loop that opened them. Sharing a
+        # single client across loops raises "Event loop is closed".
+        self._clients: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
         log.info(
             "llm client ready url=%s model=%r effort=%s timeout=%ss api_key=%s",
             settings.llm_url,
@@ -88,8 +93,37 @@ class LLMClient:
                 settings.llm_model,
             )
 
+    def _get_client(self) -> httpx.AsyncClient:
+        """Return an AsyncClient bound to the currently running event loop."""
+        loop = asyncio.get_running_loop()
+        client = self._clients.get(loop)
+        if client is None or client.is_closed:
+            client = httpx.AsyncClient(timeout=settings.llm_timeout)
+            self._clients[loop] = client
+        return client
+
     async def aclose(self) -> None:
-        await self._client.aclose()
+        clients = list(self._clients.values())
+        self._clients.clear()
+        for client in clients:
+            try:
+                await client.aclose()
+            except Exception as exc:  # a loop may already be gone
+                log.debug("llm client close skipped: %s", exc)
+
+    async def aclose_current_loop(self) -> None:
+        """Close and forget the client bound to the running loop.
+
+        Callers that drive this client from a throwaway loop (the knowledge
+        agent's sync bridge) use this so pooled connections do not outlive it.
+        """
+        client = self._clients.pop(asyncio.get_running_loop(), None)
+        if client is None:
+            return
+        try:
+            await client.aclose()
+        except Exception as exc:
+            log.debug("llm client close skipped: %s", exc)
 
     def usage(self, run_id: str) -> dict:
         return self._usage.get(run_id)
@@ -147,7 +181,7 @@ class LLMClient:
                     payload["max_tokens"],
                     payload.get("reasoning_effort"),
                 )
-                resp = await self._client.post(settings.llm_url, json=payload, headers=headers)
+                resp = await self._get_client().post(settings.llm_url, json=payload, headers=headers)
                 http_status = resp.status_code
                 if resp.status_code >= 400:
                     response_body = resp.text[:BODY_PREVIEW_CHARS]
@@ -335,7 +369,7 @@ class LLMClient:
             payload["reasoning_effort"] = effort
         headers = {}
         if settings.llm_api_key:
-            headers["Authorization"] = "******"
+            headers["Authorization"] = f"Bearer {settings.llm_api_key}"
 
         system_prompt = next(
             (m.get("content", "") for m in messages if m.get("role") == "system"), ""
@@ -351,7 +385,7 @@ class LLMClient:
         http_status: int | None = None
         response_body: str | None = None
         try:
-            resp = await self._client.post(settings.llm_url, json=payload, headers=headers)
+            resp = await self._get_client().post(settings.llm_url, json=payload, headers=headers)
             http_status = resp.status_code
             if resp.status_code >= 400:
                 response_body = resp.text[:BODY_PREVIEW_CHARS]

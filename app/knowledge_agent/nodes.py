@@ -18,7 +18,7 @@ from app.knowledge_agent.llm_io import (
 from app.knowledge_agent.prompt_loader import PromptLibrary
 from app.knowledge_agent.state import KAgentState
 from app.knowledge_agent.tools import PaperTools
-from app.logging_setup import get_logger
+from app.logging_setup import get_logger, log_preview
 
 logger = get_logger("knowledge_agent.nodes")
 
@@ -96,6 +96,15 @@ def question_builder_node(state: KAgentState, ctx: NodeContext) -> dict[str, Any
     field_def = state["field_def"]
     entity_context = state["entity_context"]
     first_pass = state["first_pass"]
+    qid = state.get("question_id", "?")
+    logger.info(
+        "ka question_builder start question_id=%s field=%s mode=%s reason=%s current=%s",
+        qid,
+        state.get("field_path", "?"),
+        ctx.config.question_builder_mode,
+        first_pass.get("reason"),
+        log_preview(first_pass.get("current_value")),
+    )
 
     if ctx.config.question_builder_mode == "llm":
         try:
@@ -123,6 +132,11 @@ def question_builder_node(state: KAgentState, ctx: NodeContext) -> dict[str, Any
             )
             question = str(parsed.get("question", "")).strip()
             if question:
+                logger.info(
+                    "ka question_builder llm question_id=%s question=%s",
+                    qid,
+                    log_preview(question),
+                )
                 return {"question": question}
             logger.warning("question_builder llm returned empty question; falling back to templated")
         except Exception as exc:
@@ -156,7 +170,13 @@ def question_builder_node(state: KAgentState, ctx: NodeContext) -> dict[str, Any
         parts.append(f"Allowed values: {allowed}.")
     ftype = field_def.get("type", "string")
     parts.append(f"Answer type: {ftype}.")
-    return {"question": " ".join(parts)}
+    question = " ".join(parts)
+    logger.info(
+        "ka question_builder templated question_id=%s question=%s",
+        qid,
+        log_preview(question),
+    )
+    return {"question": question}
 
 
 # --------------------------------------------------------------------------
@@ -167,6 +187,12 @@ def planner_node(state: KAgentState, ctx: NodeContext) -> dict[str, Any]:
         {"section_id": s["section_id"], "title": s.get("title", "")}
         for s in ctx.tools.document.list_sections()
     ]
+    logger.info(
+        "ka planner start question_id=%s field=%s sections=%d",
+        state.get("question_id", "?"),
+        state.get("field_path", "?"),
+        len(sections),
+    )
     rendered = ctx.prompts.render(
         "planner",
         question=state["question"],
@@ -204,6 +230,13 @@ def planner_node(state: KAgentState, ctx: NodeContext) -> dict[str, Any]:
     search_terms = [str(t).strip() for t in parsed.get("search_terms", []) if str(t).strip()]
     if not search_terms:
         search_terms = _terms_from_question(state["question"])
+    logger.info(
+        "ka planner done question_id=%s terms=%s expectations=%d restated=%s",
+        state.get("question_id", "?"),
+        search_terms,
+        len(parsed.get("evidence_expectations", [])),
+        log_preview(parsed.get("restated_question", state["question"])),
+    )
     return {
         "search_plan": {
             "restated_question": str(parsed.get("restated_question", state["question"])),
@@ -243,6 +276,12 @@ def navigator_node(state: KAgentState, ctx: NodeContext) -> dict[str, Any]:
         # collects the passages the reader will cite from.
         raw = ctx.tools.document.raw_text()
         passages = [{"section_id": "full_text", "location": {"start": 0, "end": len(raw)}, "text": raw}]
+        logger.info(
+            "ka navigator full_text question_id=%s chars=%d steps_used=%d",
+            state.get("question_id", "?"),
+            len(raw),
+            steps_used,
+        )
         return {"passages": passages, "steps_used": steps_used, "tool_history": tool_history}
 
     search_plan = state.get("search_plan", {})
@@ -262,6 +301,14 @@ def navigator_node(state: KAgentState, ctx: NodeContext) -> dict[str, Any]:
         {"role": "user", "content": "Begin. Use the tools to find evidence for the question."},
     ]
     tool_specs = ctx.tools.openai_tool_specs()
+    logger.info(
+        "ka navigator start question_id=%s field=%s budget=%d steps_used=%d terms=%s",
+        state.get("question_id", "?"),
+        state.get("field_path", "?"),
+        budget,
+        steps_used,
+        (search_plan or {}).get("search_terms"),
+    )
 
     while steps_used < budget:
         response = call_llm_tools(
@@ -277,6 +324,14 @@ def navigator_node(state: KAgentState, ctx: NodeContext) -> dict[str, Any]:
         tool_calls = response.get("tool_calls") or []
         if not tool_calls:
             # model is done navigating
+            logger.info(
+                "ka navigator done question_id=%s steps_used=%d/%d tool_calls=%s passages=%d",
+                state.get("question_id", "?"),
+                steps_used,
+                budget,
+                json.dumps(ctx.tools.call_counts, sort_keys=True),
+                len(passages),
+            )
             break
         messages.append(
             {
@@ -305,6 +360,15 @@ def navigator_node(state: KAgentState, ctx: NodeContext) -> dict[str, Any]:
                 except Exception as exc:
                     tool_result = json.dumps({"error": f"{type(exc).__name__}: {exc}"})
                 steps_used += 1
+            logger.info(
+                "ka navigator tool question_id=%s step=%d/%d tool=%s args=%s result=%s",
+                state.get("question_id", "?"),
+                steps_used,
+                budget,
+                tc["name"],
+                log_preview(arguments),
+                log_preview(tool_result, 200),
+            )
             tool_history.append(
                 {"tool": tc["name"], "arguments": arguments, "result": tool_result, "step": steps_used}
             )
@@ -355,6 +419,12 @@ def _collect_passages(tool_result: str, passages: list[dict[str, Any]], max_char
 # --------------------------------------------------------------------------
 def reader_node(state: KAgentState, ctx: NodeContext) -> dict[str, Any]:
     passages = state.get("passages", [])
+    logger.info(
+        "ka reader start question_id=%s field=%s passages=%d",
+        state.get("question_id", "?"),
+        state.get("field_path", "?"),
+        len(passages),
+    )
     if not passages:
         return {
             "proposed_answer": None,
@@ -424,6 +494,14 @@ def reader_node(state: KAgentState, ctx: NodeContext) -> dict[str, Any]:
         confidence = max(0.0, min(1.0, float(confidence)))
     except (TypeError, ValueError):
         confidence = 0.0
+    logger.info(
+        "ka reader done question_id=%s answer=%s evidence=%d confidence=%.2f rationale=%s",
+        state.get("question_id", "?"),
+        log_preview(parsed.get("proposed_answer")),
+        len(evidence),
+        confidence,
+        log_preview(parsed.get("rationale")),
+    )
     return {
         "proposed_answer": parsed.get("proposed_answer"),
         "candidate_evidence": evidence,
@@ -438,11 +516,30 @@ def reader_node(state: KAgentState, ctx: NodeContext) -> dict[str, Any]:
 def verifier_node(state: KAgentState, ctx: NodeContext) -> dict[str, Any]:
     evidence = state.get("candidate_evidence", [])
     proposed = state.get("proposed_answer")
+    qid = state.get("question_id", "?")
+    logger.info(
+        "ka verifier start question_id=%s field=%s answer=%s evidence=%d",
+        qid,
+        state.get("field_path", "?"),
+        log_preview(proposed),
+        len(evidence),
+    )
 
     # Deterministic check 1: every quote must literally exist in the paper.
     quote_check_ok = bool(evidence) and all(
         quote_exists(e.get("quote", ""), ctx.paper_text) for e in evidence
     )
+    if evidence and not quote_check_ok:
+        failed = [
+            i
+            for i, e in enumerate(evidence)
+            if not quote_exists(e.get("quote", ""), ctx.paper_text)
+        ]
+        logger.info(
+            "ka verifier quote_check question_id=%s ok=False failed_quotes=%s",
+            qid,
+            failed,
+        )
     if proposed is None:
         return {
             "quote_check_ok": quote_check_ok,
@@ -456,6 +553,10 @@ def verifier_node(state: KAgentState, ctx: NodeContext) -> dict[str, Any]:
     # Deterministic check 2: schema validation.
     schema_ok, schema_error = validate_answer(proposed, state["field_def"])
     if not quote_check_ok:
+        logger.info(
+            "ka verifier rejected question_id=%s reason=quote_check_failed",
+            qid,
+        )
         return {
             "quote_check_ok": quote_check_ok,
             "verification": {
@@ -468,6 +569,11 @@ def verifier_node(state: KAgentState, ctx: NodeContext) -> dict[str, Any]:
             },
         }
     if not schema_ok:
+        logger.info(
+            "ka verifier rejected question_id=%s reason=schema_violation detail=%s",
+            qid,
+            log_preview(schema_error),
+        )
         return {
             "quote_check_ok": quote_check_ok,
             "verification": {
@@ -522,6 +628,14 @@ def verifier_node(state: KAgentState, ctx: NodeContext) -> dict[str, Any]:
         "confidence": max(0.0, min(1.0, float(parsed.get("confidence", 0.0) or 0.0))),
         "rationale": str(parsed.get("rationale", "")),
     }
+    logger.info(
+        "ka verifier llm question_id=%s supported=%s right_entity=%s confidence=%.2f rationale=%s",
+        qid,
+        verification["supported"],
+        verification["right_entity"],
+        verification["confidence"],
+        log_preview(verification["rationale"]),
+    )
     return {"quote_check_ok": quote_check_ok, "verification": verification}
 
 
@@ -534,6 +648,18 @@ def router_node(state: KAgentState, ctx: NodeContext) -> dict[str, Any]:
     reformulations = int(state.get("reformulations", 0))
     max_reformulations = int(ctx.config.max_reformulations)
     verification = state.get("verification", {})
+    qid = state.get("question_id", "?")
+    logger.info(
+        "ka router start question_id=%s field=%s steps=%d/%d reformulations=%d/%d supported=%s right_entity=%s",
+        qid,
+        state.get("field_path", "?"),
+        steps_used,
+        budget,
+        reformulations,
+        max_reformulations,
+        verification.get("supported"),
+        verification.get("right_entity"),
+    )
 
     # Budget enforcement in code first: if out of steps or reformulations,
     # the LLM cannot extend the loop.
@@ -590,8 +716,25 @@ def router_node(state: KAgentState, ctx: NodeContext) -> dict[str, Any]:
         if decision == "reformulate" and not can_reformulate:
             decision, reason = "give_up", "reformulation budget exhausted"
 
-    return {"decision": decision, "decision_reason": reason}
-
+    logger.info(
+        "ka router decision question_id=%s decision=%s reason=%s",
+        qid,
+        decision,
+        log_preview(reason),
+    )
+    update: dict[str, Any] = {"decision": decision, "decision_reason": reason}
+    if decision == "reformulate":
+        # Must be recorded here: can_reformulate above reads this counter, so
+        # leaving it at 0 lets the router loop until LangGraph's recursion limit.
+        update["reformulations"] = reformulations + 1
+        update["attempts"] = [
+            *state.get("attempts", []),
+            {
+                "summary": f"attempt {reformulations + 1}: {reason}",
+                "steps_used": steps_used,
+            },
+        ]
+    return update
 
 def finalize_node(state: KAgentState, ctx: NodeContext) -> dict[str, Any]:
     """Build the final QuestionResult from accumulated state."""
@@ -653,4 +796,14 @@ def finalize_node(state: KAgentState, ctx: NodeContext) -> dict[str, Any]:
         "gap_reason": (state.get("first_pass") or {}).get("reason"),
         "error": None,
     }
+    logger.info(
+        "ka finalize question_id=%s field=%s status=%s answer=%s confidence=%.2f steps=%d candidates=%d",
+        state["question_id"],
+        state["field_path"],
+        status,
+        log_preview(answer),
+        confidence,
+        steps_used,
+        len(candidates),
+    )
     return {"result": result}

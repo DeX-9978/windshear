@@ -13,7 +13,7 @@ import json
 from typing import Any
 
 from app.knowledge_agent.contracts import MergeAction, MergeReport, QuestionResult
-from app.logging_setup import get_logger
+from app.logging_setup import get_logger, log_preview
 
 logger = get_logger("knowledge_agent.merge")
 
@@ -154,8 +154,19 @@ def merge_results(
             )
 
     report = MergeReport(actions=actions)
+    for action in actions:
+        logger.info(
+            "ka merge action field=%s record=%s action=%s previous=%s new=%s detail=%s confidence=%s",
+            action.field_path,
+            action.record_id or "-",
+            action.action,
+            log_preview(action.previous_value),
+            log_preview(action.new_value),
+            log_preview(action.detail),
+            action.provenance.get("confidence"),
+        )
     logger.info(
-        "merge_done policy=%s summary=%s",
+        "ka merge done policy=%s summary=%s",
         policy,
         json.dumps(report.summary()),
     )

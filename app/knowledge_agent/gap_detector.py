@@ -9,11 +9,11 @@ suspect), current_value, entity_context}.
 """
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from app.knowledge_agent.contracts import EntityContext, Gap, GapReason
 from app.logging_setup import get_logger
-
 logger = get_logger("knowledge_agent.gap_detector")
 
 # Keys a record may use to mark confidence / issues from the first pass.
@@ -113,5 +113,18 @@ def detect_gaps(
                             )
                         )
                     break
-    logger.info("gap detection found %d gap(s) across %d record(s)", len(gaps), len(records))
+    by_reason: dict[str, int] = {}
+    by_record: dict[str, int] = {}
+    for gap in gaps:
+        reason = getattr(gap.reason, "value", gap.reason)
+        by_reason[str(reason)] = by_reason.get(str(reason), 0) + 1
+        rid = (gap.entity_context or EntityContext()).record_id or "-"
+        by_record[str(rid)] = by_record.get(str(rid), 0) + 1
+    logger.info(
+        "ka gap_detection done gaps=%d records=%d by_reason=%s by_record=%s",
+        len(gaps),
+        len(records),
+        json.dumps(by_reason, sort_keys=True),
+        json.dumps(by_record, sort_keys=True),
+    )
     return gaps

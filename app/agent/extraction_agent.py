@@ -31,7 +31,7 @@ from app.llm.client import LLMClient, messages_from
 from app.models import ExtractionContext, Paper, PaperStatus
 from app.pipeline import persistence
 from app.pipeline.state import RunState
-from app.logging_setup import get_logger
+from app.logging_setup import get_logger, log_preview
 
 log = get_logger("agent.extraction_agent")
 
@@ -59,6 +59,7 @@ class AgenticGraphState(TypedDict, total=False):
     decision: dict | None  # {"action", "args", "reasoning"} | None
     review_repair_used: bool
     pre_repair_snapshot: list[dict] | None
+    repair_stalls: int
     accepted: list[dict]
     quarantined: list[dict]
 
@@ -312,6 +313,15 @@ async def _decide(state: AgenticGraphState) -> AgenticGraphState:
     decision = _parse_decision(raw)
     steps = state.get("steps", 0) + 1
     duration_ms = int((time.perf_counter() - started) * 1000)
+    log.info(
+        "agentic decide paper=%s step=%d action=%s args=%s reasoning=%s duration_ms=%d",
+        ctx.paper.external_id,
+        steps,
+        (decision or {}).get("action", "<unparseable>"),
+        log_preview((decision or {}).get("args")),
+        log_preview((decision or {}).get("reasoning")),
+        duration_ms,
+    )
 
     if decision is None:
         streak = state.get("invalid_action_streak", 0) + 1
@@ -433,7 +443,7 @@ async def _tool_execute(state: AgenticGraphState) -> AgenticGraphState:
             issues = _dedupe_issues(new_issues)
             changed = False
         elif action == "repair":
-            applied, summary = await agent_tools.agentic_repair(
+            resolved, summary = await agent_tools.agentic_repair(
                 ctx.client,
                 ctx.run_state,
                 ctx.paper,
@@ -444,10 +454,30 @@ async def _tool_execute(state: AgenticGraphState) -> AgenticGraphState:
                 issues,
             )
             _assign_record_ids(records)
+            # Drop every adjudicated issue, including skipped ones: a skip is a
+            # final answer, and keeping it open makes the decide loop re-offer
+            # the same issue until the step budget is exhausted.
             issues = [
-                i for i in issues if _issue_key(i) not in applied
+                i for i in issues if _issue_key(i) not in resolved
             ]
-            changed = True
+            # Only re-run auto-checks when a fix actually mutated a record.
+            changed = bool(resolved)
+            # A repair that resolves nothing (unparseable response, unknown
+            # record ids) would otherwise be retried forever. Clear the issues
+            # after two consecutive no-op repairs so the loop can finish.
+            if resolved:
+                state["repair_stalls"] = 0
+            else:
+                stalls = state.get("repair_stalls", 0) + 1
+                state["repair_stalls"] = stalls
+                if stalls >= 2 and issues:
+                    log.warning(
+                        "agentic repair stalled %d time(s); dropping %d unresolved issue(s)",
+                        stalls,
+                        len(issues),
+                    )
+                    summary = f"{summary}; dropped {len(issues)} unresolved issue(s)"
+                    issues = []
         elif action == "review":
             summary = await agent_tools.agentic_review(
                 ctx.client,
@@ -485,6 +515,17 @@ async def _tool_execute(state: AgenticGraphState) -> AgenticGraphState:
     tool_counts = dict(state.get("tool_counts") or {})
     tool_counts[action] = tool_counts.get(action, 0) + 1
     duration_ms = int((time.perf_counter() - started) * 1000)
+    log.info(
+        "agentic tool done paper=%s step=%d action=%s records=%d issues=%d changed=%s duration_ms=%d summary=%s",
+        ctx.paper.external_id,
+        state.get("steps", 0),
+        action,
+        len(records),
+        len(issues),
+        changed,
+        duration_ms,
+        log_preview(summary),
+    )
 
     update: AgenticGraphState = {
         "records": records,
@@ -558,7 +599,7 @@ async def _review_repair(state: AgenticGraphState) -> AgenticGraphState:
     summary = "review_repair: no flagged/rejected records to repair"
     if issues:
         try:
-            applied, repair_summary = await agent_tools.agentic_repair(
+            resolved, repair_summary = await agent_tools.agentic_repair(
                 ctx.client,
                 ctx.run_state,
                 ctx.paper,
@@ -573,7 +614,7 @@ async def _review_repair(state: AgenticGraphState) -> AgenticGraphState:
         except Exception as exc:  # noqa: BLE001 - fail soft
             summary = f"review_repair failed: {type(exc).__name__}: {exc}"
             log.warning("review_repair failed: %s", exc)
-            applied = set()
+            resolved = set()
 
         try:
             review_summary = await agent_tools.agentic_review(
@@ -598,6 +639,22 @@ async def _review_repair(state: AgenticGraphState) -> AgenticGraphState:
         for r in records
     }
     improved = agent_tools.verdicts_improved(before, after)
+
+    def _bad_counts(v: dict) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for item in v.values():
+            verdict = item.get("verdict") or "none"
+            counts[verdict] = counts.get(verdict, 0) + 1
+        return counts
+
+    log.info(
+        "agentic review_repair paper=%s issues=%d verdicts_before=%s verdicts_after=%s improved=%s",
+        ctx.paper.external_id,
+        len(issues),
+        json.dumps(_bad_counts(before), sort_keys=True),
+        json.dumps(_bad_counts(after), sort_keys=True),
+        improved,
+    )
 
     update: AgenticGraphState = {
         "review_repair_used": True,
@@ -639,6 +696,20 @@ async def _finalize_node(state: AgenticGraphState) -> AgenticGraphState:
         )
     else:
         finish_reason = None
+    quarantine_reasons: dict[str, int] = {}
+    for record in quarantined:
+        reason = str(record.get("_quarantine_reason", "unknown"))[:80]
+        quarantine_reasons[reason] = quarantine_reasons.get(reason, 0) + 1
+    log.info(
+        "agentic finalize paper=%s accepted=%d quarantined=%d halt=%s finish_reason=%s quarantine_reasons=%s tool_counts=%s",
+        ctx.paper.external_id,
+        len(accepted),
+        len(quarantined),
+        halt,
+        finish_reason or "-",
+        json.dumps(quarantine_reasons, ensure_ascii=False) if quarantine_reasons else "{}",
+        json.dumps(state.get("tool_counts") or {}, sort_keys=True),
+    )
     return {
         "accepted": accepted,
         "quarantined": quarantined,
@@ -763,6 +834,7 @@ async def run_paper_agent(
         "decision": None,
         "review_repair_used": False,
         "pre_repair_snapshot": None,
+        "repair_stalls": 0,
     }
     ctx = AgenticCtx(
         client=state.client,
@@ -777,6 +849,12 @@ async def run_paper_agent(
     _AGENTIC_CTX_HOLDER["ctx"] = ctx
 
     max_steps = settings.agent_max_steps_per_paper
+    log.info(
+        "agentic start paper=%s chars=%d max_steps=%d",
+        paper.external_id,
+        len(text),
+        max_steps,
+    )
     try:
         final_state = await graph.ainvoke(
             initial,

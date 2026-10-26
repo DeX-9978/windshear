@@ -58,6 +58,37 @@ def _validate(value: Any, schema: dict[str, Any], path: str = "$") -> str | None
     return None
 
 
+def _run_sync(client: Any, make_coro) -> Any:
+    """Drive one async client call to completion from synchronous code.
+
+    The Knowledge Agent nodes are sync functions over LangGraph state while the
+    shared client is async, so each call needs its own event loop. The client
+    caches one httpx pool per loop, so we release that loop's pool before the
+    loop is torn down; otherwise keep-alive connections outlive their loop and
+    later calls fail with "Event loop is closed".
+    """
+    import asyncio
+    import concurrent.futures
+
+    async def _runner() -> Any:
+        try:
+            return await make_coro()
+        finally:
+            closer = getattr(client, "aclose_current_loop", None)
+            if closer is not None:
+                await closer()
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    if loop is not None and loop.is_running():
+        # Already inside an event loop (e.g. LangGraph astream): run in a thread.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(lambda: asyncio.run(_runner())).result()
+    return asyncio.run(_runner())
+
+
 def call_llm_json(
     client: Any,
     run_id: str | None,
@@ -69,48 +100,22 @@ def call_llm_json(
     paper_id: str | None = None,
     temperature: float | None = None,
 ) -> dict[str, Any]:
-    """Synchronous wrapper: run the async chat + parse + validate + one repair.
-
-    The Knowledge Agent nodes are sync functions over LangGraph state; the
-    shared client is async, so we drive it with asyncio.run in a dedicated
-    loop-safe way.
-    """
-    import asyncio
-
+    """Synchronous wrapper: run the async chat + parse + validate + one repair."""
     messages = [
         {"role": "user", "content": prompt},
     ]
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-    if loop is not None and loop.is_running():
-        # Already inside an event loop (e.g. LangGraph astream): run in a thread.
-        import concurrent.futures
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            content = pool.submit(
-                asyncio.run,
-                client.chat(
-                    run_id,
-                    messages,
-                    max_tokens=max_tokens,
-                    call_type=call_type,
-                    paper_id=paper_id,
-                    temperature=temperature,
-                ),
-            ).result()
-    else:
-        content = asyncio.run(
-            client.chat(
-                run_id,
-                messages,
-                max_tokens=max_tokens,
-                call_type=call_type,
-                paper_id=paper_id,
-                temperature=temperature,
-            )
+    def _chat(ct: str):
+        return lambda: client.chat(
+            run_id,
+            messages,
+            max_tokens=max_tokens,
+            call_type=ct,
+            paper_id=paper_id,
+            temperature=temperature,
         )
+
+    content = _run_sync(client, _chat(call_type))
 
     parsed = _parse_and_validate(content, schema)
     if parsed is not None:
@@ -122,32 +127,7 @@ def call_llm_json(
         f"{content[:2000]}\n\n"
         "Reply again with ONLY the corrected JSON object."
     )
-    if loop is not None and loop.is_running():
-        import concurrent.futures
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            content2 = pool.submit(
-                asyncio.run,
-                client.chat(
-                    run_id,
-                    messages,
-                    max_tokens=max_tokens,
-                    call_type=f"{call_type}_repair",
-                    paper_id=paper_id,
-                    temperature=temperature,
-                ),
-            ).result()
-    else:
-        content2 = asyncio.run(
-            client.chat(
-                run_id,
-                messages,
-                max_tokens=max_tokens,
-                call_type=f"{call_type}_repair",
-                paper_id=paper_id,
-                temperature=temperature,
-            )
-        )
+    content2 = _run_sync(client, _chat(f"{call_type}_repair"))
     parsed2 = _parse_and_validate(content2, schema)
     if parsed2 is not None:
         return parsed2
@@ -179,24 +159,15 @@ def call_llm_tools(
     temperature: float | None = None,
 ) -> dict[str, Any]:
     """Synchronous wrapper around client.chat_tools(). Same loop handling."""
-    import asyncio
-
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-    coro = client.chat_tools(
-        run_id,
-        messages,
-        tools,
-        max_tokens=max_tokens,
-        call_type=call_type,
-        paper_id=paper_id,
-        temperature=temperature,
+    return _run_sync(
+        client,
+        lambda: client.chat_tools(
+            run_id,
+            messages,
+            tools,
+            max_tokens=max_tokens,
+            call_type=call_type,
+            paper_id=paper_id,
+            temperature=temperature,
+        ),
     )
-    if loop is not None and loop.is_running():
-        import concurrent.futures
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            return pool.submit(asyncio.run, coro).result()
-    return asyncio.run(coro)

@@ -36,7 +36,7 @@ class KnowledgeAgentConfig:
     def from_settings(cls, settings: Settings) -> "KnowledgeAgentConfig":
         prompts_dir = os.environ.get("KA_PROMPTS_DIR") or str(BASE_DIR / "prompts")
         return cls(
-            enabled=_env_bool("KA_ENABLED", True),
+            enabled=_env_bool("KA_ENABLED", False),
             max_rounds=_env_int("KA_MAX_ROUNDS", 2),
             max_steps_per_question=_env_int("KA_MAX_STEPS_PER_QUESTION", 8),
             max_reformulations=_env_int("KA_MAX_REFORMULATIONS", 2),

@@ -8,6 +8,9 @@ from typing import Any
 
 from app.knowledge_agent.bm25 import BM25Index
 from app.knowledge_agent.document import PaperDocument
+from app.logging_setup import get_logger, log_preview
+
+logger = get_logger("knowledge_agent.tools")
 
 TOOL_NAMES = ["list_sections", "search", "read_section", "get_table", "read_span"]
 
@@ -111,6 +114,11 @@ class PaperTools:
 
     def dispatch(self, name: str, arguments: dict[str, Any]) -> str:
         """Execute a tool by name with JSON-able arguments."""
+        logger.debug(
+            "ka tool call tool=%s args=%s",
+            name,
+            log_preview(arguments),
+        )
         if name == "list_sections":
             return self.list_sections()
         if name == "search":
@@ -121,6 +129,7 @@ class PaperTools:
             return self.get_table(str(arguments.get("table_id", "")))
         if name == "read_span":
             return self.read_span(int(arguments.get("start", 0)), int(arguments.get("end", 0)))
+        logger.warning("ka tool unknown tool=%s args=%s", name, log_preview(arguments))
         raise ValueError(f"unknown tool: {name}")
 
     def openai_tool_specs(self) -> list[dict[str, Any]]:

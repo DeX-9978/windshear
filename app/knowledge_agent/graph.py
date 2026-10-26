@@ -202,10 +202,18 @@ def run_knowledge_agent(
 
     results: list[QuestionResult] = []
     pending = list(gaps)
+    rounds_used = 0
     for round_no in range(1, max(1, config.max_rounds) + 1):
         if not pending:
             break
-        logger.info("knowledge_agent round=%d pending=%d", round_no, len(pending))
+        rounds_used = round_no
+        logger.info(
+            "ka round start round=%d/%d pending=%d field=%s",
+            round_no,
+            config.max_rounds,
+            len(pending),
+            ",".join(sorted({g.field_path for g in pending})),
+        )
         still_pending: list[Gap] = []
         for gap in pending:
             field_def = field_schemas.get(gap.field_path)
@@ -217,24 +225,41 @@ def run_knowledge_agent(
             cache_key = f"{gap.field_path}|{gap.entity_context.record_id or ''}"
             cached = qa_cache.get(cache_key)
             if cached is not None and cached.status in ("found", "conflicting"):
-                logger.info("cache hit for %s", cache_key)
+                logger.info(
+                    "ka cache hit key=%s status=%s confidence=%.2f",
+                    cache_key,
+                    cached.status,
+                    cached.confidence,
+                )
                 results.append(cached)
                 continue
+            logger.debug("ka cache miss key=%s round=%d", cache_key, round_no)
             result = run_question(graph, question_id, gap, field_def, document, ctx)
             results.append(result)
             if result.status in ("found", "conflicting"):
                 qa_cache[cache_key] = result
             elif round_no < config.max_rounds:
                 still_pending.append(gap)
+                logger.info(
+                    "ka retry queued field=%s record=%s round=%d status=%s",
+                    gap.field_path,
+                    gap.entity_context.record_id or "-",
+                    round_no + 1,
+                    result.status,
+                )
         pending = still_pending
 
     meta = {
-        "rounds_used": min(config.max_rounds, max(1, len(results) and 1 or 1)),
+        "rounds_used": rounds_used,
         "tool_calls": dict(tools.call_counts),
         "questions_total": len(results),
         "by_status": _count_by_status(results),
     }
-    logger.info("knowledge_agent_done meta=%s", json.dumps(meta, default=str))
+    logger.info(
+        "ka done paper=%s meta=%s",
+        document.paper_id,
+        json.dumps(meta, default=str),
+    )
     return results, meta
 
 
