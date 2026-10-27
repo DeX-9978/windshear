@@ -1259,34 +1259,11 @@ def test_agentic_lookup_is_synchronous():
     from app.agent import agent_tools
 
     assert not inspect.iscoroutinefunction(agent_tools.agentic_lookup)
-
-
-def test_knowledge_graph_ctx_holder_is_mutated_not_rebound():
-    """Regression: run_knowledge_agent must mutate the closure's holder dict.
-
-    build_knowledge_graph() captures a dict in the node closures and exposes it
-    as graph._ka_ctx. Rebinding the attribute to a new dict leaves the closures
-    pointing at the original empty one, so every node raised
-    "NodeContext not injected".
-    """
-    from app.knowledge_agent.graph import build_knowledge_graph
-
-    graph = build_knowledge_graph()
-    holder = graph._ka_ctx
-    assert holder == {}
-
-    # mirror run_knowledge_agent's injection
-    ctx_holder = getattr(graph, "_ka_ctx", None)
-    ctx_holder["ctx"] = "sentinel"
-
-    assert graph._ka_ctx is holder
-    assert holder["ctx"] == "sentinel"
-
 def test_chat_tools_sends_bearer_authorization_header():
     """Regression: chat_tools must send the real API key, not a placeholder.
 
     The header was hardcoded to a literal six-asterisk string, so every
-    knowledge-agent navigator call got HTTP 401 and could never invoke a tool.
+    tool-calling request got HTTP 401 and could never invoke a tool.
     """
     import asyncio
 
@@ -1330,11 +1307,10 @@ def test_chat_tools_sends_bearer_authorization_header():
 def test_llm_client_uses_one_http_client_per_event_loop():
     """Regression: a shared httpx client breaks across throwaway event loops.
 
-    The knowledge agent drives the async client from a fresh asyncio.run loop
-    per call. httpx pools keep-alive connections bound to the loop that opened
-    them, so reusing one client raised "Event loop is closed" on every other
-    call. Each loop must get its own client, and closing one loop's client must
-    not disturb another's.
+    Driving the async client from a fresh asyncio.run loop per call breaks
+    httpx keep-alive connections bound to the loop that opened them, raising
+    "Event loop is closed" on every other call. Each loop must get its own
+    client, and closing one loop's client must not disturb another's.
     """
     import asyncio
 
@@ -1360,114 +1336,6 @@ def test_llm_client_uses_one_http_client_per_event_loop():
 
     asyncio.run(close_current())
     assert len(client._clients) == 0, "closing a loop's client must evict it"
-
-
-def test_llm_io_bridge_survives_repeated_event_loops():
-    """Regression: call_llm_json must work across many throwaway loops.
-
-    Mirrors the knowledge agent's sync bridge: each call runs asyncio.run on a
-    new loop. Before the per-loop client fix, alternating calls failed with
-    RuntimeError: Event loop is closed.
-    """
-    import httpx
-
-    from app.knowledge_agent.llm_io import call_llm_json
-    from app.llm.client import LLMClient
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            json={
-                "choices": [
-                    {"message": {"content": '{"ok": true}'}, "finish_reason": "stop"}
-                ],
-                "usage": {"total_tokens": 1},
-            },
-        )
-
-    client = LLMClient()
-    original = client._get_client
-
-    def patched():
-        bound = original()
-        if not isinstance(bound._transport, httpx.MockTransport):
-            bound._transport = httpx.MockTransport(handler)
-        return bound
-
-    client._get_client = patched  # type: ignore[method-assign]
-
-    schema = {
-        "type": "object",
-        "required": ["ok"],
-        "properties": {"ok": {"type": "boolean"}},
-    }
-    for i in range(5):
-        assert call_llm_json(client, None, "hi", schema, max_tokens=16, call_type=f"t{i}") == {
-            "ok": True
-        }
-    assert len(client._clients) == 0, "the bridge must release each loop's client"
-
-def test_router_increments_reformulations_so_the_loop_terminates(monkeypatch):
-    """Regression: the router must count the reformulations it asks for.
-
-    can_reformulate compares the counter against max_reformulations, but the
-    counter was never incremented, so the router kept choosing "reformulate"
-    until LangGraph raised GraphRecursionError (recursion limit 50).
-    """
-    from app.knowledge_agent import nodes as ka_nodes
-
-    class _Cfg:
-        max_steps_per_question = 8
-        max_reformulations = 2
-        max_tokens_router = 64
-        temperature = 0.0
-
-    class _Prompts:
-        def render(self, *a, **k):
-            return "prompt"
-
-    class _Ctx:
-        config = _Cfg()
-        prompts = _Prompts()
-        client = None
-        run_id = "r"
-        paper_id = "p"
-
-    monkeypatch.setattr(
-        ka_nodes,
-        "call_llm_json",
-        lambda *a, **k: {"decision": "reformulate", "reason": "try again"},
-    )
-
-    state = {
-        "question_id": "q",
-        "field_path": "f",
-        "question": "?",
-        "steps_used": 3,
-        "reformulations": 0,
-        "verification": {"supported": False, "right_entity": False},
-        "attempts": [],
-    }
-
-    out = ka_nodes.router_node(state, _Ctx())
-    assert out["decision"] == "reformulate"
-    assert out["reformulations"] == 1, "the router must count its own reformulation"
-    assert len(out["attempts"]) == 1
-
-    # Second reformulation is still allowed (max is 2).
-    state.update(out)
-    out2 = ka_nodes.router_node(state, _Ctx())
-    assert out2["decision"] == "reformulate"
-    assert out2["reformulations"] == 2
-
-    # Third is refused by the code-side budget guard, so the loop terminates.
-    state.update(out2)
-    out3 = ka_nodes.router_node(state, _Ctx())
-    assert out3["decision"] == "give_up"
-    assert "reformulations" not in out3, "must not increment when not reformulating"
-
-
-def test_repair_skipped_issue_is_dropped_so_the_loop_terminates():
     """Regression: a skipped repair must clear the issue.
 
     agentic_repair used to return only the *applied* keys, so an issue the LLM

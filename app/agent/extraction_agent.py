@@ -10,8 +10,8 @@ Replaces the hand-written while loop with a bounded StateGraph:
 
 The graph state is a plain TypedDict (no parent-state coupling). Shared
 runtime objects (client, RunState, paper, context, ...) live in a context
-holder attached to the compiled graph, mirroring the knowledge_agent
-pattern: mutate the holder dict, never reassign it.
+holder attached to the compiled graph: mutate the holder dict, never
+reassign it.
 """
 
 from __future__ import annotations

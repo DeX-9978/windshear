@@ -72,10 +72,9 @@ class LLMClient:
 
     def __init__(self) -> None:
         self._usage = UsageTracker()
-        # One AsyncClient per event loop: the knowledge agent drives this client
-        # from short-lived loops (asyncio.run in worker threads), and httpx pools
-        # keep-alive connections bound to the loop that opened them. Sharing a
-        # single client across loops raises "Event loop is closed".
+        # One AsyncClient per event loop: httpx pools keep-alive connections
+        # bound to the loop that opened them, so sharing a single client across
+        # loops raises "Event loop is closed".
         self._clients: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
         log.info(
             "llm client ready url=%s model=%r effort=%s timeout=%ss api_key=%s",
@@ -114,8 +113,8 @@ class LLMClient:
     async def aclose_current_loop(self) -> None:
         """Close and forget the client bound to the running loop.
 
-        Callers that drive this client from a throwaway loop (the knowledge
-        agent's sync bridge) use this so pooled connections do not outlive it.
+        Callers that drive this client from a throwaway loop use this so pooled
+        connections do not outlive it.
         """
         client = self._clients.pop(asyncio.get_running_loop(), None)
         if client is None:

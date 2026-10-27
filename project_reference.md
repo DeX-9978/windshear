@@ -93,7 +93,6 @@ windshear/
 │   │   ├── agent_tools.py       # extract/critique/repair/review/lookup call wrappers + parsers
 │   │   ├── extraction_agent.py  # LangGraph state machine (decide → tool_execute → finalize)
 │   │   └── ranker.py            # LLM relevance ranking over PubMed results
-│   ├── knowledge_agent/         # per-paper gap-filling sub-agent (see its README)
 │   ├── pipeline/
 │   │   ├── state.py             # RunState (record + emitter + cancel)
 │   │   ├── events.py            # EventEmitter (in-memory ring + SQLite)
@@ -139,7 +138,6 @@ python-multipart
 | `SEARCH_RESULTS_PER_ROUND` | `10` | **N** — relevant articles selected per query round (fixed) |
 | `SEARCH_POOL_MULTIPLIER` | `5` | PubMed pool size = N × multiplier before ranking |
 | `AGENT_MAX_STEPS_PER_PAPER` | `15` | hard per-paper step budget |
-| `KA_*` | see `app/knowledge_agent/README.md` | Knowledge Agent sub-agent config (disabled by default) |
 | `EXTRACTION_TEXT_LIMIT` | `35000` | max chars of text per LLM call |
 | `EXTRACTION_CHUNK_SIZE` | `15000` | rolling chunk size |
 | `EXTRACTION_CHUNK_OVERLAP` | `1500` | overlap between chunks |
@@ -629,13 +627,11 @@ async def execute_run(state, context, input):   # executed as an asyncio task
     status=EXTRACTING
     for paper in papers (sequential; check cancel between papers):
         status, records, error, job_steps = run_paper_agent(state, context, paper)
-        if ka_settings.enabled and records:
-            records = _run_knowledge_agent_for_paper(state, context, paper, records)
         persist paper row with status/records/error
     write accepted records to dataset (if dataset_name)
     status=COMPLETED (or FAILED on fatal error / CANCELLED)
 ```
-Sequential per-paper processing bounds LLM concurrency; fetches for the query path are already done before extraction, and PDF runs skip fetching entirely. The Knowledge Agent (`app/knowledge_agent/`, disabled by default) runs after first-pass extraction per paper when enabled.
+Sequential per-paper processing bounds LLM concurrency; fetches for the query path are already done before extraction, and PDF runs skip fetching entirely.
 
 ---
 
