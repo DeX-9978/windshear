@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -16,7 +17,13 @@ os.environ.setdefault("LOG_DIR", tempfile.mkdtemp())
 from app.llm.parsers import parse_json_array, parse_json_lines, parse_json_object, parse_json_objects  # noqa: E402
 from app.llm.chunking import rolling_chunks  # noqa: E402
 from app.domain.domains import detect  # noqa: E402
-from app.models import ExtractionContext, ExtractionField, Paper  # noqa: E402
+from app.models import (  # noqa: E402
+    DatasetCreate,
+    ExtractionContext,
+    ExtractionField,
+    Paper,
+)
+from app.db import SCHEMA  # noqa: E402
 from app.pipeline.events import EventEmitter  # noqa: E402
 from app.sources.pubmed import identifier_term  # noqa: E402
 
@@ -1440,4 +1447,751 @@ def test_repair_that_resolves_nothing_is_dropped_after_two_stalls():
     state["decision"] = {"action": "repair", "args": {}, "reasoning": ""}
     second = asyncio.run(_tool_execute(state))
     assert second["issues"] == [], "two stalls must drop the unresolved issue"
+
+
+# ---------------------------------------------------------------------------
+# Sequence alignment stage (template, store, merge)
+# ---------------------------------------------------------------------------
+
+def _alignment_template_dict() -> dict:
+    return {
+        "mapping": {"mutation": "mutation", "protein": "protein"},
+        "references": {"global_fasta": ">ref\nMKAKLLVLLYAFSLG"},
+        "output_fields": ["identity", "coverage"],
+    }
+
+
+def test_alignment_template_roundtrip_and_validation():
+    from app.models import AlignmentTemplate
+
+    template = AlignmentTemplate.from_dict(_alignment_template_dict())
+    assert template.mapping.mutation == "mutation"
+    assert template.mapping.protein == "protein"
+    assert template.mapping.subtype is None
+    assert template.references.subtype_fasta is None
+    assert template.output_fields == ["identity", "coverage"]
+    assert template.output_columns() == ["status", "identity", "coverage"]
+    assert template.validate(["mutation", "protein", "Subtype"]) == []
+    assert AlignmentTemplate.from_dict(template.to_dict()) == template
+
+
+def test_alignment_template_rejects_bad_shapes():
+    from app.models import AlignmentTemplate
+
+    for bad in (
+        {},
+        {"mapping": {"mutation": "m"}, "references": {"global_fasta": ">r\nAA"}},
+        {"mapping": {"mutation": "m", "protein": "p"}, "references": {}},
+        {
+            "mapping": {"mutation": "m", "protein": "p"},
+            "references": {"global_fasta": ">r\nAA"},
+            "output_fields": ["not_a_column"],
+        },
+        {
+            "mapping": {"mutation": "m", "protein": "p"},
+            "references": {"global_fasta": ">r\nAA"},
+            "output_fields": ["identity", "identity"],
+        },
+    ):
+        try:
+            AlignmentTemplate.from_dict(bad)
+            assert False, f"should have raised for {bad}"
+        except ValueError:
+            pass
+
+
+def test_alignment_template_validate_flags_unknown_fields():
+    from app.models import AlignmentTemplate
+
+    data = _alignment_template_dict()
+    data["mapping"]["subtype"] = "Subtype"
+    template = AlignmentTemplate.from_dict(data)
+    assert template.validate(["mutation", "protein", "Subtype"]) == []
+    problems = template.validate(["mutation", "protein"])
+    assert len(problems) == 1
+    assert "Subtype" in problems[0]
+
+
+def test_datasets_table_has_alignment_template_column():
+    """The migration must add alignment_template to pre-existing databases."""
+    import sqlite3
+
+    from app import db
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute(
+            "CREATE TABLE datasets (name TEXT PRIMARY KEY, fields TEXT NOT NULL, "
+            "created_at TIMESTAMP)"
+        )
+        conn.execute("CREATE TABLE runs (run_id TEXT PRIMARY KEY)")
+        db._migrate(conn)
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(datasets)")}
+        assert "alignment_template" in cols
+    finally:
+        conn.close()
+
+
+def test_dataset_store_alignment_template_crud():
+    """save/get/clear round-trip on a real dataset row."""
+    import sqlite3
+    import tempfile
+
+    from app.pipeline import dataset_store
+
+    path = tempfile.mktemp(suffix=".db")
+
+    def _connect():
+        conn = sqlite3.connect(path)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON")
+        return conn
+
+    setup = sqlite3.connect(path)
+    setup.row_factory = sqlite3.Row
+    setup.executescript(SCHEMA)
+    from app import db as app_db
+
+    app_db._migrate(setup)
+    setup.close()
+
+    original_connect = dataset_store.connect
+    dataset_store.connect = _connect
+    try:
+        dataset_store.create_dataset(
+            DatasetCreate(
+                name="aligntest",
+                fields=[ExtractionField(name="mutation", description="m")],
+            )
+        )
+        assert dataset_store.get_alignment_template("aligntest") is None
+
+        template = _alignment_template_dict()
+        dataset_store.save_alignment_template("aligntest", template)
+        assert dataset_store.get_alignment_template("aligntest") == template
+
+        dataset_store.clear_alignment_template("aligntest")
+        assert dataset_store.get_alignment_template("aligntest") is None
+
+        try:
+            dataset_store.save_alignment_template("nope", template)
+            assert False, "should have raised for unknown dataset"
+        except dataset_store.DatasetNotFoundError:
+            pass
+    finally:
+        dataset_store.connect = original_connect
+        Path(path).unlink(missing_ok=True)
+
+
+def test_dataset_store_alignment_columns_and_rowids():
+    """write_records returns rowids; alignment columns can be added and filled."""
+    import sqlite3
+    import tempfile
+
+    from app.pipeline import dataset_store
+
+    path = tempfile.mktemp(suffix=".db")
+
+    def _connect():
+        conn = sqlite3.connect(path)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON")
+        return conn
+
+    setup = sqlite3.connect(path)
+    setup.row_factory = sqlite3.Row
+    setup.executescript(SCHEMA)
+    from app import db as app_db
+
+    app_db._migrate(setup)
+    setup.close()
+
+    original_connect = dataset_store.connect
+    dataset_store.connect = _connect
+    try:
+        dataset_store.create_dataset(
+            DatasetCreate(
+                name="rowidtest",
+                fields=[ExtractionField(name="mutation", description="m")],
+            )
+        )
+        rowids = dataset_store.write_records(
+            "rowidtest",
+            ["mutation"],
+            [
+                {
+                    "mutation": "H274Y",
+                    "external_id": "pubmed:1",
+                    "title": "",
+                    "year": None,
+                    "doi": None,
+                    "record_index": 0,
+                    "extracted_at": "2026-01-01T00:00:00Z",
+                },
+                {
+                    "mutation": "E119V",
+                    "external_id": "pubmed:2",
+                    "title": "",
+                    "year": None,
+                    "doi": None,
+                    "record_index": 1,
+                    "extracted_at": "2026-01-01T00:00:00Z",
+                },
+            ],
+        )
+        assert len(rowids) == 2
+        assert all(isinstance(r, int) for r in rowids)
+
+        dataset_store.ensure_alignment_columns("rowidtest", ["status", "identity"])
+        dataset_store.update_alignment_results(
+            "rowidtest",
+            rowids,
+            ["status", "identity"],
+            [{"status": "mapped", "identity": 0.97}, {"status": "", "identity": ""}],
+        )
+        _, records = dataset_store.get_records("rowidtest")
+        assert records[0]["alignment_status"] == "mapped"
+        assert float(records[0]["alignment_identity"]) == 0.97
+        assert records[1]["alignment_status"] == ""
+        assert records[1]["alignment_identity"] == ""
+    finally:
+        dataset_store.connect = original_connect
+        Path(path).unlink(missing_ok=True)
+
+
+def test_alignment_stage_builds_and_merges_records():
+    """_build_extracted_records picks mapped fields from accepted, non-quarantined
+    PaperResults; _merge_into_records appends alignment_ columns and blanks
+    records without a mapping result."""
+    from app.models import AlignmentTemplate, PaperResult, PaperStatus
+    from app.pipeline.alignment_stage import _build_extracted_records, _merge_into_records
+
+    template = AlignmentTemplate.from_dict(_alignment_template_dict())
+    paper = PaperResult(
+        external_id="pubmed:1",
+        status=PaperStatus.ACCEPTED,
+        records=[
+            {"mutation": "H274Y", "protein": "NA", "Subtype": "H1N1"},
+            {"mutation": None, "protein": "NA"},  # skipped: no mutation
+        ],
+    )
+    rejected = PaperResult(
+        external_id="pubmed:2",
+        status=PaperStatus.FAILED,
+        records=[{"mutation": "E119V", "protein": "NA"}],
+    )
+
+    class _State:
+        result = SimpleNamespace(papers=[paper, rejected])
+
+    records = _build_extracted_records(_State(), template)
+    assert len(records) == 1
+    assert records[0].record_id == "pubmed:1#0"
+    assert records[0].paper_id == "pubmed:1"
+    assert records[0].mutation == "H274Y"
+    assert records[0].protein == "NA"
+
+    by_key = {"pubmed:1#0": {"record_id": "pubmed:1#0", "status": "mapped", "identity": 0.97}}
+    _merge_into_records(_State(), template, by_key)
+    assert paper.records[0]["alignment_status"] == "mapped"
+    assert paper.records[0]["alignment_identity"] == 0.97
+    assert paper.records[1]["alignment_status"] == ""
+    assert paper.records[1]["alignment_identity"] == ""
+
+
+# ---------------------------------------------------------------------------
+# seq_alignment: reference selection and fallback mapping
+# ---------------------------------------------------------------------------
+
+def _fasta_record(record_id, sequence, protein=None, subtype=None):
+    from seq_alignment.readers.fasta import FastaRecord
+
+    return FastaRecord(id=record_id, sequence=sequence, protein=protein, subtype=subtype)
+
+
+class _IdentityAligner:
+    """Fake aligner: returns the two sequences as an ungapped 1:1 alignment."""
+
+    def align(self, ref_id, ref_sequence, query_id, query_sequence):
+        from seq_alignment.alignment.base import AlignmentResult
+
+        return AlignmentResult(
+            ref_id=ref_id,
+            query_id=query_id,
+            ref_aligned=ref_sequence,
+            query_aligned=query_sequence,
+            ref_sequence=ref_sequence,
+            query_sequence=query_sequence,
+        )
+
+    def version(self):
+        return "test-identity"
+
+
+class _MissingResolver:
+    """Fake resolver: every background lookup fails."""
+
+    def resolve(self, strain, protein, subtype):
+        from seq_alignment.ncbi.resolver import BackgroundResult
+
+        return BackgroundResult(error=f"no background for {strain!r}")
+
+
+def test_select_global_matches_protein_only():
+    """Global reference selection ignores the subtype: any record for the
+    protein is chosen (longest wins) and no subtype warning is raised."""
+    from seq_alignment.references.database import ReferenceDB
+
+    records = [
+        _fasta_record("M2_H1N1", "M" * 100, protein="M2", subtype="H1N1"),
+        _fasta_record("M2_H3N2", "M" * 97, protein="M2", subtype="H3N2"),
+    ]
+    db = ReferenceDB(records, [])
+    match = db.select_global("M2", "H5N1")
+    assert match is not None
+    assert match.record.id == "M2_H1N1"  # longest record, not a subtype match
+    assert match.warnings == []
+
+    db2 = ReferenceDB([_fasta_record("M2_H7N9", "M" * 90, protein="M2", subtype="H7N9")], [])
+    match2 = db2.select_global("M2", "H5N1")
+    assert match2 is not None
+    assert match2.record.id == "M2_H7N9"
+    assert match2.warnings == []
+
+
+def test_select_global_unknown_protein_returns_none():
+    from seq_alignment.references.database import ReferenceDB
+
+    assert ReferenceDB([], []).select_global("M2", "H5N1") is None
+
+
+def test_fallback_candidates_require_protein_and_subtype():
+    """Subtype-panel selection needs both protein and subtype to match."""
+    from seq_alignment.references.database import ReferenceDB
+
+    panel = [
+        _fasta_record("M2_H5N1", "S" * 90, protein="M2", subtype="H5N1"),
+        _fasta_record("M2_H5N8", "S" * 95, protein="M2", subtype="H5N8"),
+        _fasta_record("M2_H3N2", "S" * 97, protein="M2", subtype="H3N2"),
+        _fasta_record("NP_H5N1", "N" * 400, protein="NP", subtype="H5N1"),
+    ]
+    db = ReferenceDB([], panel)
+    assert [r.id for r in db.fallback_candidates("M2", "H5N1")] == ["M2_H5N1"]
+
+
+def test_select_fallback_matches_residue_at_position():
+    from seq_alignment.references.database import ReferenceDB
+
+    seq_a = "S" * 26 + "A" + "S" * 3
+    seq_v = "S" * 26 + "V" + "S" * 3
+    db = ReferenceDB(
+        [],
+        [
+            _fasta_record("M2_H5N1", seq_a, protein="M2", subtype="H5N1"),
+            _fasta_record("M2_H5N8", seq_v, protein="M2", subtype="H5N8"),
+        ],
+    )
+    chosen = db.select_fallback("M2", "H5N1", 27, "A")
+    assert chosen is not None
+    assert chosen.id == "M2_H5N1"
+    # The H5N8 record is excluded by subtype, so no candidate has V at 27.
+    assert db.select_fallback("M2", "H5N1", 27, "V") is None
+
+
+def _mapper_context(global_seq, backgrounds, alignments, numbering):
+    from seq_alignment.mapper import GroupContext
+    from seq_alignment.references.database import ReferenceMatch
+
+    reference = ReferenceMatch(
+        record=_fasta_record("M2_global_H1N1", global_seq, protein="M2", subtype="H1N1"),
+        signal_peptide=0,
+    )
+    return GroupContext(
+        paper_id="pubmed:1",
+        protein="M2",
+        subtype="H5N1",
+        reference=reference,
+        backgrounds=backgrounds,
+        alignments=alignments,
+        accessions={strain: f"acc:{i}" for i, strain in enumerate(backgrounds)},
+        numbering=numbering,
+    )
+
+
+def _run_map(mapper, record, context):
+    return mapper._map_record(record, context)
+
+
+def test_mapper_falls_back_when_background_residue_mismatches():
+    """Background has the wrong residue at the paper position -> the subtype
+    panel is tried and the record resolves through it."""
+    from seq_alignment.alignment.coordinates import AlignmentMap
+    from seq_alignment.config import MapperConfig
+    from seq_alignment.mapper import MutationMapper
+    from seq_alignment.models import ExtractedRecord, NumberingResult
+    from seq_alignment.references.database import ReferenceDB
+
+    global_seq = "M" * 26 + "A" + "M" * 70  # position 27 = A
+    strain = "A/Duck/Jiangxi/6151/2003"
+    background_seq = "M" * 26 + "V" + "M" * 70  # position 27 = V: mismatch
+
+    references = ReferenceDB(
+        [_fasta_record("M2_global_H1N1", global_seq, protein="M2", subtype="H1N1")],
+        [_fasta_record("M2_H5N1", global_seq, protein="M2", subtype="H5N1")],
+    )
+    aligner = _IdentityAligner()
+    numbering = NumberingResult(
+        scheme="sequential", offset=0, confidence="high", evidence="ok", outcome="resolved"
+    )
+    context = _mapper_context(
+        global_seq,
+        {strain: background_seq},
+        {strain: AlignmentMap.build(aligner.align("M2_global_H1N1", global_seq, strain, background_seq))},
+        numbering,
+    )
+    mapper = MutationMapper(MapperConfig(), references, None, aligner)
+    record = ExtractedRecord(
+        record_id="pubmed:1#0",
+        paper_id="pubmed:1",
+        mutation="A27V",
+        protein="M2",
+        subtype="H5N1",
+        neutral_strain=strain,
+    )
+
+    result = _run_map(mapper, record, context)
+    assert result.status == "resolved_fallback"
+    assert result.confidence == "low"
+    assert result.accession == "M2_H5N1"
+    assert result.global_position == 27
+    assert result.global_mutation_1letter == "A27V"
+    assert any("fallback" in w for w in result.warnings)
+
+
+def test_mapper_panel_miss_keeps_original_mismatch_status():
+    """When the panel cannot stand in, the original residue-mismatch failure
+    is kept (not 'strain not found') and the miss reason is a warning."""
+    from seq_alignment.alignment.coordinates import AlignmentMap
+    from seq_alignment.config import MapperConfig
+    from seq_alignment.mapper import MutationMapper
+    from seq_alignment.models import ExtractedRecord, NumberingResult
+    from seq_alignment.references.database import ReferenceDB
+
+    global_seq = "M" * 26 + "A" + "M" * 70
+    strain = "A/Duck/Jiangxi/6151/2003"
+    background_seq = "M" * 26 + "V" + "M" * 70
+
+    references = ReferenceDB(
+        [_fasta_record("M2_global_H1N1", global_seq, protein="M2", subtype="H1N1")],
+        [_fasta_record("M2_H3N2", "M" * 26 + "L" + "M" * 70, protein="M2", subtype="H3N2")],
+    )
+    aligner = _IdentityAligner()
+    numbering = NumberingResult(
+        scheme="sequential", offset=0, confidence="high", evidence="ok", outcome="resolved"
+    )
+    context = _mapper_context(
+        global_seq,
+        {strain: background_seq},
+        {strain: AlignmentMap.build(aligner.align("M2_global_H1N1", global_seq, strain, background_seq))},
+        numbering,
+    )
+    mapper = MutationMapper(MapperConfig(), references, None, aligner)
+    record = ExtractedRecord(
+        record_id="pubmed:1#0",
+        paper_id="pubmed:1",
+        mutation="A27V",
+        protein="M2",
+        subtype="H5N1",
+        neutral_strain=strain,
+    )
+
+    result = _run_map(mapper, record, context)
+    assert result.status == "numbering_unresolved"
+    assert "background has V" in (result.error or "")
+    assert any("fallback" in w for w in result.warnings)
+
+
+def test_mapper_falls_back_when_numbering_unresolved_with_backgrounds():
+    """Group numbering inference failed but backgrounds exist -> the panel is
+    still attempted instead of failing outright."""
+    from seq_alignment.config import MapperConfig
+    from seq_alignment.mapper import MutationMapper
+    from seq_alignment.models import ExtractedRecord, NumberingResult
+    from seq_alignment.references.database import ReferenceDB
+
+    global_seq = "M" * 26 + "A" + "M" * 70
+    strain = "A/Duck/Jiangxi/6151/2003"
+
+    references = ReferenceDB(
+        [_fasta_record("M2_global_H1N1", global_seq, protein="M2", subtype="H1N1")],
+        [_fasta_record("M2_H5N1", global_seq, protein="M2", subtype="H5N1")],
+    )
+    aligner = _IdentityAligner()
+    numbering = NumberingResult(
+        scheme=None, offset=None, confidence="low", evidence="no hypothesis", outcome="unresolved"
+    )
+    context = _mapper_context(global_seq, {strain: global_seq}, {}, numbering)
+    mapper = MutationMapper(MapperConfig(), references, None, aligner)
+    record = ExtractedRecord(
+        record_id="pubmed:1#0",
+        paper_id="pubmed:1",
+        mutation="A27V",
+        protein="M2",
+        subtype="H5N1",
+        neutral_strain=strain,
+    )
+
+    result = _run_map(mapper, record, context)
+    assert result.status == "resolved_fallback"
+    assert result.global_position == 27
+
+
+def test_mapper_no_background_uses_panel():
+    """The original fallback path (no background at all) still resolves."""
+    from seq_alignment.config import MapperConfig
+    from seq_alignment.mapper import MutationMapper
+    from seq_alignment.models import ExtractedRecord, NumberingResult
+    from seq_alignment.references.database import ReferenceDB
+
+    global_seq = "M" * 26 + "A" + "M" * 70
+    references = ReferenceDB(
+        [_fasta_record("M2_global_H1N1", global_seq, protein="M2", subtype="H1N1")],
+        [_fasta_record("M2_H5N1", global_seq, protein="M2", subtype="H5N1")],
+    )
+    aligner = _IdentityAligner()
+    numbering = NumberingResult(
+        scheme="sequential", offset=0, confidence="high", evidence="ok", outcome="resolved"
+    )
+    context = _mapper_context(global_seq, {}, {}, numbering)
+    mapper = MutationMapper(MapperConfig(), references, None, aligner)
+    record = ExtractedRecord(
+        record_id="pubmed:1#0",
+        paper_id="pubmed:1",
+        mutation="A27V",
+        protein="M2",
+        subtype="H5N1",
+        neutral_strain="A/Unknown/Strain/2000",
+    )
+
+    result = _run_map(mapper, record, context)
+    assert result.status == "resolved_fallback"
+    assert result.accession == "M2_H5N1"
+
+
+def test_mapper_no_background_panel_miss_returns_result():
+    """A panel miss on the no-background path must still return a MappingResult.
+
+    Regression: ``_map_record`` used to return ``_fallback(...)`` directly, so a
+    miss produced ``None`` and ``run()`` crashed on ``result.record_id``.
+    """
+    from seq_alignment.config import MapperConfig
+    from seq_alignment.mapper import MutationMapper
+    from seq_alignment.models import ExtractedRecord, NumberingResult
+    from seq_alignment.references.database import ReferenceDB
+
+    global_seq = "M" * 26 + "A" + "M" * 70
+    references = ReferenceDB(
+        [_fasta_record("M2_global_H1N1", global_seq, protein="M2", subtype="H1N1")],
+        # Panel has P at 27, the paper reports A -> no candidate matches.
+        [_fasta_record("M2_H5N1", "M" * 26 + "P" + "M" * 70, protein="M2", subtype="H5N1")],
+    )
+    aligner = _IdentityAligner()
+    numbering = NumberingResult(
+        scheme="sequential", offset=0, confidence="high", evidence="ok", outcome="resolved"
+    )
+    context = _mapper_context(global_seq, {}, {}, numbering)
+    context.failure_status = "strain_not_found"
+    context.failure_reason = "no usable background sequence for strains ['SC35']"
+    mapper = MutationMapper(MapperConfig(), references, None, aligner)
+    record = ExtractedRecord(
+        record_id="pubmed:1#0",
+        paper_id="pubmed:1",
+        mutation="A27V",
+        protein="M2",
+        subtype="H5N1",
+        neutral_strain="SC35",
+    )
+
+    result = _run_map(mapper, record, context)
+    assert result is not None
+    assert result.status == "strain_not_found"
+    assert result.error == "no usable background sequence for strains ['SC35']"
+    assert any("fallback" in w for w in result.warnings)
+
+
+def test_mapper_run_survives_panel_miss():
+    """A record whose panel lookup misses must not abort the whole run."""
+    from seq_alignment.config import MapperConfig
+    from seq_alignment.mapper import MutationMapper
+    from seq_alignment.models import ExtractedRecord
+    from seq_alignment.references.database import ReferenceDB
+
+    global_seq = "M" * 26 + "A" + "M" * 70
+    references = ReferenceDB(
+        [_fasta_record("M2_global_H1N1", global_seq, protein="M2", subtype="H1N1")],
+        [_fasta_record("M2_H5N1", "M" * 26 + "P" + "M" * 70, protein="M2", subtype="H5N1")],
+    )
+    aligner = _IdentityAligner()
+    mapper = MutationMapper(MapperConfig(), references, _MissingResolver(), aligner)
+    records = [
+        ExtractedRecord(
+            record_id="pubmed:1#0",
+            paper_id="pubmed:1",
+            mutation="A27V",
+            protein="M2",
+            subtype="H5N1",
+            neutral_strain="SC35",
+            record_index=0,
+        ),
+        ExtractedRecord(
+            record_id="pubmed:1#1",
+            paper_id="pubmed:1",
+            mutation="A27V",
+            protein="M2",
+            subtype="H5N1",
+            neutral_strain="SC35",
+            record_index=1,
+        ),
+    ]
+
+    results, summary = mapper.run(records, "test")
+
+    assert [r.record_id for r in results] == ["pubmed:1#0", "pubmed:1#1"]
+    assert all(r.status == "strain_not_found" for r in results)
+    assert summary.total == 2
+    assert summary.counts["strain_not_found"] == 2
+
+
+def test_mapper_ambiguous_numbering_reports_both_hypotheses():
+    """Ambiguous numbering with two tied offsets -> status stays ambiguous and
+    the global fields carry both readings joined with a comma."""
+    from seq_alignment.alignment.coordinates import AlignmentMap
+    from seq_alignment.config import MapperConfig
+    from seq_alignment.mapper import MutationMapper
+    from seq_alignment.models import ExtractedRecord, NumberingResult
+    from seq_alignment.references.database import ReferenceDB
+
+    global_seq = "M" * 26 + "A" + "M" * 70  # global position 27 = A
+    strain = "A/Duck/Jiangxi/6151/2003"
+    # Background has A at 27 and V at 28, so offset 0 explains A27V and
+    # offset +1 explains A28V - a genuine tie for the paper's "A27V".
+    background_seq = "M" * 26 + "AV" + "M" * 69
+
+    references = ReferenceDB(
+        [_fasta_record("M2_global_H1N1", global_seq, protein="M2", subtype="H1N1")],
+        [],
+    )
+    aligner = _IdentityAligner()
+    numbering = NumberingResult(
+        scheme=None,
+        offset=None,
+        confidence="low",
+        evidence="2 hypotheses tie at 1: sequential(+0) 1/1, plus1(+1) 1/1",
+        outcome="ambiguous",
+        support={0: 1, 1: 1},
+        offset_schemes={0: "sequential", 1: "plus1"},
+    )
+    context = _mapper_context(
+        global_seq,
+        {strain: background_seq},
+        {strain: AlignmentMap.build(aligner.align("M2_global_H1N1", global_seq, strain, background_seq))},
+        numbering,
+    )
+    mapper = MutationMapper(MapperConfig(), references, None, aligner)
+    record = ExtractedRecord(
+        record_id="pubmed:1#0",
+        paper_id="pubmed:1",
+        mutation="A27V",
+        protein="M2",
+        subtype="H5N1",
+        neutral_strain=strain,
+    )
+
+    result = _run_map(mapper, record, context)
+    assert result.status == "ambiguous"
+    # Hypothesis 1 (offset 0): background 27 -> global 27, reference A -> A27V.
+    # Hypothesis 2 (offset +1): background 28 -> global 28, reference M -> M28V.
+    assert result.global_mutation_1letter == "A27V,M28V"
+    assert result.global_mutation_3letter == "ALA27VAL,MET28VAL"
+    assert result.global_position == 27
+    assert result.background_position == "27"
+    assert result.background_aa == "A"
+    assert result.global_reference_aa == "A"
+    assert any("ambiguous numbering" in w for w in result.warnings)
+
+
+def test_mapper_ambiguous_numbering_without_tied_offsets_stays_plain():
+    """Ambiguous outcome with no recoverable offsets keeps the old behaviour:
+    raw-position background residue, no comma-joined fields."""
+    from seq_alignment.config import MapperConfig
+    from seq_alignment.mapper import MutationMapper
+    from seq_alignment.models import ExtractedRecord, NumberingResult
+    from seq_alignment.references.database import ReferenceDB
+
+    global_seq = "M" * 26 + "A" + "M" * 70
+    strain = "A/Duck/Jiangxi/6151/2003"
+    references = ReferenceDB(
+        [_fasta_record("M2_global_H1N1", global_seq, protein="M2", subtype="H1N1")],
+        [],
+    )
+    aligner = _IdentityAligner()
+    numbering = NumberingResult(
+        scheme=None,
+        offset=None,
+        confidence="low",
+        evidence="no hypothesis reproduces the mutation",
+        outcome="ambiguous",
+    )
+    context = _mapper_context(global_seq, {strain: global_seq}, {}, numbering)
+    mapper = MutationMapper(MapperConfig(), references, None, aligner)
+    record = ExtractedRecord(
+        record_id="pubmed:1#0",
+        paper_id="pubmed:1",
+        mutation="A27V",
+        protein="M2",
+        subtype="H5N1",
+        neutral_strain=strain,
+    )
+
+    result = _run_map(mapper, record, context)
+    assert result.status == "ambiguous"
+    assert result.global_mutation_1letter is None
+    assert result.background_aa == "A"
+    assert not any("ambiguous numbering" in w for w in result.warnings)
+
+
+def test_attach_alignment_log_is_idempotent(tmp_path):
+    """The shared alignment.log handler is reused across runs, so lines are
+    never duplicated by repeated attachments."""
+    import logging
+
+    from seq_alignment.log_config import attach_alignment_log, detach_handler, get_logger
+
+    root = logging.getLogger("seq_alignment")
+    before = list(root.handlers)
+    # The windshear app raises this level in _run_mapper; mirror that here so
+    # the info-level test message is not filtered out.
+    root.setLevel(logging.INFO)
+    try:
+        handler1, path1 = attach_alignment_log(tmp_path)
+        handler2, path2 = attach_alignment_log(tmp_path)
+        assert handler1 is handler2
+        assert path1 == path2
+        assert path1.name == "alignment.log"
+        assert path1.parent.name == "sequence_alignment"
+
+        get_logger("mapper").info("hello alignment log")
+        for h in root.handlers:
+            h.flush()
+
+        text = path1.read_text(encoding="utf-8")
+        assert "hello alignment log" in text
+        assert text.count("hello alignment log") == 1
+        # Human-readable line style: ts LEVEL [run_id] logger: message
+        assert "] seq_alignment.mapper: hello alignment log" in text
+    finally:
+        for h in list(root.handlers):
+            if h not in before:
+                detach_handler(h)
 
