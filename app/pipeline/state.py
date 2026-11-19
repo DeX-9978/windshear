@@ -37,6 +37,9 @@ class RunState:
         self.log_prompts = log_prompts
         self.papers = papers
         self.job_step_count = 0
+        self.alignment_template = None
+        self.dataset_rowids: list[int] = []
+        self.dataset_row_keys: list[tuple[str, int]] = []
         self.domain: str | None = None
         self.domain_knowledge: str | None = None
         self.domain_extraction_rules: list[str] = []
