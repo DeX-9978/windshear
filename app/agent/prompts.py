@@ -33,7 +33,9 @@ AGENTIC_DECIDE_SYSTEM = (
 AGENTIC_ACTION_HELP = {
     "extract": (
         '"extract": run a full extraction pass over the source text. REPLACES the current record\n'
-        "  set — use only when many records are wrong/missing, not for one bad field. args: {}"
+        "  set — use when many records are wrong/missing, or when the last repair deleted records\n"
+        "  that the text actually supports (records_deleted_last_repair > 0) and you want them\n"
+        "  back. args: {}"
     ),
     "lookup": (
         '"lookup": search the source text or verify a quote — code-only, no extraction cost. args:\n'
@@ -73,6 +75,8 @@ AGENTIC_DECIDE_SHAPE = (
     "Rules:\n"
     "- Choose ONLY an action from the LEGAL list; anything else is rejected.\n"
     "- A wrong or unsupported value -> repair (clear/delete), NOT a full re-extract.\n"
+    "- If records_deleted_last_repair > 0, the last repair deleted record(s); if the text\n"
+    "  still supports them, choose extract to rebuild the record set.\n"
     "- A value the text does not state stays null — never guess.\n"
     "- Do not repeat an action that returned the same result twice; pick a different tool.\n"
     "- Choose finish once records are complete and every open issue is either resolved or\n"
@@ -159,7 +163,10 @@ AGENTIC_CRITIQUE_SHAPE = (
     "Rules:\n"
     "- op=set: the text states the correct value; give it in value.\n"
     "- op=clear: the current value is not supported by the text; it must become null.\n"
-    "- op=delete: the whole record is out of scope, a duplicate, or fabricated.\n"
+    "- op=delete: the whole record is out of scope, a duplicate, or fabricated. The evidence\n"
+    "  must be a quote that DIRECTLY establishes this (e.g. the paper only cites the finding\n"
+    "  from another study and never tests it here) — a quote merely describing the finding is\n"
+    "  not enough to delete a record.\n"
     "- field must be one of the extracted field names (use mutation for delete).\n"
     "- evidence must be a verbatim quote from the source text.\n"
     "- If the records are clean, respond with an empty issues list."
