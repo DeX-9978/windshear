@@ -88,12 +88,17 @@ def _migrate(conn: sqlite3.Connection) -> None:
             "model": "TEXT",
             "response_body": "TEXT",
         },
+        "datasets": {
+            "alignment_template": "TEXT",
+        },
     }
     for table, columns in wanted.items():
         existing = {
             row["name"]
             for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
         }
+        if not existing:
+            continue  # table absent (created by SCHEMA in init_db); nothing to alter
         for name, decl in columns.items():
             if name not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
