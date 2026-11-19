@@ -120,6 +120,7 @@ async def execute_run(state: RunState) -> None:
             raise _Cancelled()
 
         await _write_dataset(state)
+        await _run_alignment(state)
 
         state.result.completed_at = now_iso()
         state.result.duration_ms = int((time.monotonic() - started) * 1000)
@@ -519,8 +520,27 @@ async def _write_dataset(state: RunState) -> None:
         await state.emitter.emit("dataset", "empty", "no accepted records to write")
         return
 
-    written = await asyncio.to_thread(dataset_store.write_records, state.dataset_name, field_names, rows)
+    rowids = await asyncio.to_thread(
+        dataset_store.write_records, state.dataset_name, field_names, rows
+    )
+    state.dataset_rowids = rowids
+    state.dataset_row_keys = [
+        (row["external_id"], row["record_index"]) for row in rows
+    ]
+    written = len(rowids)
     log.info("wrote %d row(s) to dataset %s", written, state.dataset_name)
     await state.emitter.emit(
         "dataset", "written", f"wrote {written} row(s) to {state.dataset_name}"
     )
+
+
+async def _run_alignment(state: RunState) -> None:
+    """Optional post-extraction alignment stage; fail-soft by design."""
+    from app.pipeline import alignment_stage
+
+    template, _ = alignment_stage._resolve_template(state)
+    if template is None:
+        return
+    state.alignment_template = template
+    summary = await asyncio.to_thread(alignment_stage.run_alignment_stage, state)
+    state.result.alignment = summary
