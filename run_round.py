@@ -50,25 +50,36 @@ def ensure_dataset(name: str) -> None:
         print(f"dataset {name}: HTTP {r.status_code} {r.text[:200]}")
 
 
-def launch_query_run(dataset: str) -> str:
+def launch_query_run(dataset: str, alignment_template: dict | None = None,
+                     alignment_enabled: bool | None = None) -> str:
     payload = {
         "query": "18625765",
         "context": build_context(),
         "dataset_name": dataset,
         "log_prompts": True,
     }
+    if alignment_template is not None:
+        payload["alignment_template"] = alignment_template
+    if alignment_enabled is not None:
+        payload["alignment_enabled"] = alignment_enabled
     r = requests.post(f"{BASE}/api/runs", json=payload, timeout=60)
     r.raise_for_status()
     return r.json()["run_id"]
 
 
-def launch_pdf_run(dataset: str) -> str:
+def launch_pdf_run(dataset: str, alignment_template: dict | None = None,
+                   alignment_enabled: bool | None = None) -> str:
     ctx = json.dumps(build_context())
+    data = {"context": ctx, "dataset_name": dataset, "log_prompts": "true"}
+    if alignment_template is not None:
+        data["alignment_template"] = json.dumps(alignment_template)
+    if alignment_enabled is not None:
+        data["alignment_enabled"] = "true" if alignment_enabled else "false"
     with open(PDF_PATH, "rb") as fh:
         r = requests.post(
             f"{BASE}/api/runs/pdf",
             files={"files": (PDF_PATH.name, fh, "application/pdf")},
-            data={"context": ctx, "dataset_name": dataset, "log_prompts": "true"},
+            data=data,
             timeout=120,
         )
     r.raise_for_status()
@@ -102,16 +113,28 @@ def main() -> int:
     ap.add_argument("--input", required=True, choices=["query", "pdf"])
     ap.add_argument("--round", type=int, default=1)
     ap.add_argument("--timeout", type=int, default=3600)
+    ap.add_argument("--alignment-template", type=Path, default=None,
+                    help="path to an alignment template JSON file; enables sequence alignment")
+    ap.add_argument("--no-alignment", action="store_true",
+                    help="force sequence alignment off even if the dataset has a saved template")
     args = ap.parse_args()
 
     dataset = f"{args.approach.lower()}_{args.input}"
     ensure_dataset(dataset)
 
+    alignment_template = None
+    alignment_enabled = None
+    if args.alignment_template:
+        alignment_template = json.loads(args.alignment_template.read_text(encoding="utf-8"))
+        alignment_enabled = True
+    elif args.no_alignment:
+        alignment_enabled = False
+
     print(f"launching {args.approach} {args.input} round {args.round} (dataset={dataset})", flush=True)
     if args.input == "query":
-        run_id = launch_query_run(dataset)
+        run_id = launch_query_run(dataset, alignment_template, alignment_enabled)
     else:
-        run_id = launch_pdf_run(dataset)
+        run_id = launch_pdf_run(dataset, alignment_template, alignment_enabled)
     print(f"run_id={run_id}", flush=True)
 
     state = poll_run(run_id, timeout_s=args.timeout)
@@ -125,6 +148,11 @@ def main() -> int:
     n_records = sum(len(p.get("records") or []) for p in papers)
     print(f"final status={state.get('status')} papers={len(papers)} records={n_records} "
           f"llm_calls={state.get('llm_calls')} llm_tokens={state.get('llm_tokens')}", flush=True)
+    alignment = state.get("alignment")
+    if alignment:
+        print(f"alignment: enabled={alignment.get('enabled')} status={alignment.get('status')} "
+              f"mapped={alignment.get('mapped')}/{alignment.get('total')} "
+              f"json={alignment.get('json_path')}", flush=True)
     return 0 if state.get("status") in ("completed", "partial") else 1
 
 
