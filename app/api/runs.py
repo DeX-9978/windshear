@@ -31,6 +31,37 @@ def _start_run(state) -> None:
     )
 
 
+def _resolve_alignment_template(request: RunRequest) -> tuple[object | None, str | None]:
+    """Resolve the alignment template for a run; returns (template, error).
+
+    ``alignment_enabled`` is a tri-state: ``None`` inherits the dataset default,
+    ``False`` forces the stage off, ``True`` requires a resolvable template.
+    """
+    from app.models import AlignmentTemplate
+    from app.pipeline import dataset_store
+
+    template = request.alignment_template
+    if request.alignment_enabled is False:
+        return None, None
+    if template is None and request.dataset_name:
+        try:
+            saved = dataset_store.get_alignment_template(request.dataset_name)
+        except Exception as exc:  # noqa: BLE001
+            return None, f"failed to load saved alignment template: {exc}"
+        if saved is not None:
+            try:
+                template = AlignmentTemplate.from_dict(saved)
+            except ValueError as exc:
+                return None, f"saved alignment template for dataset {request.dataset_name!r} is invalid: {exc}"
+    if request.alignment_enabled is True and template is None:
+        return None, "alignment_enabled is true but no alignment template was provided or saved on the dataset"
+    if template is not None:
+        problems = template.validate([f.name for f in request.context.fields])
+        if problems:
+            return None, "; ".join(problems)
+    return template, None
+
+
 @router.post("/api/runs", response_model=None)
 async def create_query_run(request: RunRequest) -> dict:
     from app.domain.domains import detect, get_extraction_rules, get_knowledge
@@ -43,6 +74,10 @@ async def create_query_run(request: RunRequest) -> dict:
             log.warning("rejected run: unknown dataset %r", request.dataset_name)
             raise HTTPException(status_code=400, detail=f"unknown dataset {request.dataset_name!r}")
 
+    alignment_template, alignment_error = _resolve_alignment_template(request)
+    if alignment_error:
+        raise HTTPException(status_code=400, detail=alignment_error)
+
     run_id = uuid.uuid4().hex[:12]
     state = RunState(
         run_id,
@@ -53,6 +88,7 @@ async def create_query_run(request: RunRequest) -> dict:
         log_prompts=request.log_prompts,
         papers=[],
     )
+    state.alignment_template = alignment_template
     state.domain = detect(request.context.goal + " " + " ".join(f.description for f in request.context.fields))
     state.domain_knowledge = get_knowledge(state.domain)
     state.domain_extraction_rules = get_extraction_rules(state.domain)
@@ -67,8 +103,11 @@ async def create_pdf_run(
     context: str = Form(...),
     dataset_name: str | None = Form(None),
     log_prompts: bool = Form(False),
+    alignment_template: str | None = Form(None),
+    alignment_enabled: str | None = Form(None),
 ) -> dict:
     from app.domain.domains import detect, get_extraction_rules, get_knowledge
+    from app.models import AlignmentTemplate, RunRequest
     from app.pipeline.state import RunState
 
     try:
@@ -86,6 +125,52 @@ async def create_pdf_run(
         if not dataset_store.dataset_exists(dataset_name):
             log.warning("rejected PDF run: unknown dataset %r", dataset_name)
             raise HTTPException(status_code=400, detail=f"unknown dataset {dataset_name!r}")
+
+    template_obj: AlignmentTemplate | None = None
+    if alignment_template and alignment_template.strip():
+        try:
+            template_obj = AlignmentTemplate.from_dict(json.loads(alignment_template))
+        except (ValueError, json.JSONDecodeError) as exc:
+            log.warning("rejected PDF run: invalid alignment template: %s", exc)
+            raise HTTPException(status_code=400, detail=f"invalid alignment template: {exc}")
+
+    enabled_flag: bool | None = None
+    if alignment_enabled is not None and str(alignment_enabled).strip() != "":
+        lowered = str(alignment_enabled).strip().lower()
+        if lowered in ("true", "1", "yes", "on"):
+            enabled_flag = True
+        elif lowered in ("false", "0", "no", "off"):
+            enabled_flag = False
+        else:
+            raise HTTPException(status_code=400, detail=f"invalid alignment_enabled value: {alignment_enabled}")
+
+    if enabled_flag is False:
+        template_obj = None
+    else:
+        if template_obj is None and dataset_name:
+            from app.pipeline import dataset_store
+
+            try:
+                saved = dataset_store.get_alignment_template(dataset_name)
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(status_code=400, detail=f"failed to load saved alignment template: {exc}")
+            if saved is not None:
+                try:
+                    template_obj = AlignmentTemplate.from_dict(saved)
+                except ValueError as exc:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"saved alignment template for dataset {dataset_name!r} is invalid: {exc}",
+                    )
+        if enabled_flag is True and template_obj is None:
+            raise HTTPException(
+                status_code=400,
+                detail="alignment_enabled is true but no alignment template was provided or saved on the dataset",
+            )
+        if template_obj is not None:
+            problems = template_obj.validate([f.name for f in context_obj.fields])
+            if problems:
+                raise HTTPException(status_code=400, detail="; ".join(problems))
 
     papers: list[Paper] = []
     for upload in files:
@@ -128,6 +213,7 @@ async def create_pdf_run(
         log_prompts=log_prompts,
         papers=papers,
     )
+    state.alignment_template = template_obj
     goal_text = context_obj.goal + " " + " ".join(f.description for f in context_obj.fields)
     state.domain = detect(goal_text)
     state.domain_knowledge = get_knowledge(state.domain)
