@@ -192,6 +192,38 @@ class RunRequest(BaseModel):
     context: ExtractionContext
     dataset_name: str | None = None    # must be pre-registered; else 400
     log_prompts: bool = False          # persist every raw LLM call for debugging
+    alignment_template: AlignmentTemplate | None = None
+    alignment_enabled: bool | None = None  # tri-state: None=inherit dataset default,
+                                           # False=force off, True=require template
+
+class AlignmentFieldMapping:
+    """Maps alignment inputs to extraction field names (matched case-insensitively)."""
+    mutation: str                      # required; e.g. "Mutation"
+    protein: str                       # required; e.g. "Protein"
+    subtype: str | None = None         # optional; e.g. "Subtype"
+    neutral_strain: str | None = None  # optional background strain name
+    numbering_hint: str | None = None  # optional numbering scheme hint
+
+class AlignmentReferences:
+    """Reference sequences the extracted mutations are aligned against."""
+    global_fasta: str                  # required FASTA text (>=1 record)
+    subtype_fasta: str | None = None   # optional per-subtype FASTA text
+
+class AlignmentTemplate:
+    """User-filled template controlling the optional sequence-alignment stage."""
+    mapping: AlignmentFieldMapping
+    references: AlignmentReferences
+    output_fields: list[str] = []      # subset of ALLOWED_ALIGNMENT_OUTPUT_FIELDS
+
+    # from_dict(d) -> AlignmentTemplate (ValueError on bad shape)
+    # to_dict() -> dict (round-trips through JSON persistence)
+    # validate(field_names) -> list[str] (mapped fields must exist in the run's fields)
+    # output_columns() -> ["status", *output_fields] (status always included)
+
+# ALLOWED_ALIGNMENT_OUTPUT_FIELDS: inferred_numbering, paper_position,
+# background_position, global_position, global_reference_aa, background_aa,
+# mutant_aa, global_mutation_1letter, global_mutation_3letter, accession,
+# identity, coverage, confidence, warnings
 
 class RunResult(BaseModel):
     run_id: str
@@ -248,6 +280,9 @@ Validation rules: `RunRequest.query` non-empty; `context.fields` non-empty; fiel
 | `POST` | `/api/datasets` | Register a dataset. Body: `DatasetCreate`. 409 if name exists. |
 | `GET` | `/api/datasets` | List datasets with row counts. |
 | `GET` | `/api/datasets/{name}/records?limit=&offset=` | Paged records. |
+| `GET` | `/api/datasets/{name}/alignment-template` | Saved default template (`{name, alignment_template}`; `null` when unset). |
+| `PUT` | `/api/datasets/{name}/alignment-template` | Validate + save a template as the dataset default. |
+| `DELETE` | `/api/datasets/{name}/alignment-template` | Clear the saved template. |
 | `GET` | `/api/health` | `{status, llm_configured, db_ok}`. |
 
 **Example query run**
@@ -571,7 +606,7 @@ information — pick a different action instead.
 Appended hard rules (code-owned): never fetch when `has_full_text`; never critique when `critique_is_current`; never targeted_fix a stalled field; if critique confidence is below `AGENT_MIN_CONFIDENCE` (>0), do not accept — fix flagged fields first.
 
 ### 8.9 LangGraph agent loop (`agent/extraction_agent.py`)
-State (`AgenticGraphState` TypedDict, total=False): `records, issues, last_action, last_result_summary, invalid_action_streak, forced_critique, steps, halt, finish_reason, tool_counts, decision, review_repair_used, pre_repair_snapshot, repair_stalls, accepted, quarantined`. Heavyweight objects (LLM client, RunState, paper, extraction context, domain knowledge, full text) live in a module-level `AgenticCtx` dataclass injected into `_AGENTIC_CTX_HOLDER` before the graph runs — the graph state stays JSON-serializable.
+State (`AgenticGraphState` TypedDict, total=False): `records, issues, last_action, last_result_summary, invalid_action_streak, forced_critique, steps, halt, finish_reason, tool_counts, decision, review_repair_used, pre_repair_snapshot, repair_stalls, records_deleted_last_repair, accepted, quarantined`. Heavyweight objects (LLM client, RunState, paper, extraction context, domain knowledge, full text) live in a module-level `AgenticCtx` dataclass injected into `_AGENTIC_CTX_HOLDER` before the graph runs — the graph state stays JSON-serializable.
 
 Nodes and edges:
 ```
@@ -586,9 +621,9 @@ Recursion limit = `agent_max_steps_per_paper * 2 + 10`.
 
 **route_after_decide:** `halt` → `finalize` (budget) or END (cancelled); missing decision → `decide`; `finish` → `finalize`; `review` when not yet used → `review_repair`; illegal action → `decide`; otherwise → `tool_execute`.
 
-**_legal_actions:** `extract` only while `records` is empty; `review` hidden once `review_repair_used`; `forced_critique` locks to `[critique, finish]`; otherwise `[lookup, critique, repair, review, finish]`.
+**_legal_actions:** `extract` while `records` is empty OR `records_deleted_last_repair > 0` (the last repair deleted record(s), so a rebuild may be warranted); `review` hidden once `review_repair_used`; `forced_critique` locks to `[critique, finish]`; otherwise `[lookup, critique, repair, review, finish]`.
 
-**tool_execute:** dispatches one action via `agent_tools` (extract / critique / repair / review / lookup), fail-soft per action. After `extract`/`repair` the auto-checks run: drop `_deleted` records, dedupe by identity key with null-fill merge (duplicates fill nulls on the surviving record instead of being dropped), re-stamp `record_id`s. `review` snapshots the records first (`pre_repair_snapshot`). `critique` clears `forced_critique`. Tool usage is counted in `tool_counts`.
+**tool_execute:** dispatches one action via `agent_tools` (extract / critique / repair / review / lookup), fail-soft per action. `critique` drops op=delete issues whose `evidence` is not a verbatim quote from the source text (`_drop_unsupported_deletes`) and reports the drop in the summary. After `extract`/`repair` the auto-checks run: drop `_deleted` records, drop records with no domain field set (`_record_is_empty` — chunk-level extraction can emit all-null placeholders), dedupe by identity key with null-fill merge (duplicates fill nulls on the surviving record instead of being dropped), re-stamp `record_id`s. `repair` sets `records_deleted_last_repair` to the number of content-bearing `_deleted` records (empty records don't count — deleting a placeholder is cleanup, not data loss; reset to 0 by `extract`); the decide view exposes it so the manager can see deletions and re-extract if warranted. `review` snapshots the records first (`pre_repair_snapshot`). `critique` clears `forced_critique`. Tool usage is counted in `tool_counts`.
 
 **repair resolution semantics:** `agentic_repair` returns the set of *resolved* issue keys — every issue the LLM adjudicated, i.e. `status="applied"` **and** `status="skipped"`. A skip is a final answer ("the text does not state this value"), so `tool_execute` drops skipped issues from `issues` too; keeping them open made the decide loop re-offer the same issue until the step budget was exhausted. Auto-checks re-run only when at least one issue was resolved (`changed = bool(resolved)`). A repair that resolves nothing (unparseable response, unknown record ids) increments `repair_stalls`; after two consecutive no-op repairs the remaining issues are dropped with a warning so the loop can finish. `repair_stalls` resets to 0 on any successful resolution.
 
@@ -640,6 +675,67 @@ Sequential per-paper processing bounds LLM concurrency; fetches for the query pa
 - During a run with `dataset_name` set: only records from `accepted` papers are written, one row per record, with metadata columns; `record_index` = position within the paper; `extracted_at` = ISO timestamp. Unknown dataset → 400 at run submission. Writes happen once at end-of-run (not per paper) inside `asyncio.to_thread`.
 - `GET /api/datasets/{name}/records` returns `{name, count, records: [...]}` with `limit`/`offset`.
 
+### 9.1 Sequence alignment stage (optional, `pipeline/alignment_stage.py`)
+Runs after extraction (and after the dataset write) when enabled. Fail-soft: any
+problem is reported via `RunResult.alignment` (`AlignmentRunSummary`) and
+`alignment_*` events, never raised into the run.
+
+**Enabling.** A run carries `alignment_template` + tri-state `alignment_enabled`
+(`None` = inherit the dataset's saved default, `false` = force off, `true` =
+require a template). The per-run template wins over the dataset default. The
+template is validated against the run's extraction field names at submission
+(mutation/protein required and must exist; optional mapped fields must exist if
+provided; `output_fields` must be a subset of the allowed list) — violations → 400.
+
+**Template.** See §5 (`AlignmentFieldMapping` / `AlignmentReferences` /
+`AlignmentTemplate`). The user fills in: (1) which extracted fields feed the
+alignment (mutation + protein required; subtype/neutral strain/numbering hint
+optional), (2) reference sequences as FASTA text (global required, subtype
+optional), (3) which mapper outputs to append (`status` is always included).
+
+**Execution.** `_build_extracted_records` collects accepted, non-quarantined
+records (`_quarantine_reason` key skipped) that have both mapped fields, keyed
+`{external_id}#{record_index}`. Reference FASTA text is written to
+`cache/alignment/{run_id}/references_global.fasta` (+ `references_subtype.fasta`)
+for traceability, then the `seq_alignment` mapper runs (MAFFT preflight, NCBI
+cache, background resolution) with artifacts (JSON/CSV/log) under the same dir.
+Results merge as `alignment_{column}` keys into the run-JSON records (blank for
+unmapped records) and as `alignment_{column}` TEXT columns on the dataset rows
+via `ensure_alignment_columns` / `update_alignment_results`. The `seq_alignment`
+logger level is set from the template's `log_level` before the per-run file
+handler is attached, so `mapper_{run_id}.jsonl` is populated. A shared,
+human-readable `logs/sequence_alignment/alignment.log` also accumulates every
+run's alignment activity (same line style as `logs/windshear.log`, with the
+structured event fields appended as `key=value`); the handler is idempotent, so
+repeated runs never duplicate lines.
+
+**Ambiguous numbering.** When numbering inference ties between hypotheses
+(e.g. `sequential(+0)` vs `plus1(+1)` both explain the mutation) and the
+subtype panel also misses, the mapper computes the result for **each tied
+hypothesis** instead of leaving the fields blank: per-field values are joined
+with a comma in hypothesis order (e.g. `global_mutation_1letter` =
+`A27V,M28V`), the first hypothesis fills the scalar `background_position` /
+`global_position` columns, and the status stays `ambiguous` with a warning
+listing the hypotheses. Plain `numbering_unresolved` failures are unchanged.
+
+**Reference selection & fallback.** Global references are matched by **protein
+only** — subtype is ignored (an H5N1 M2 paper can use an H1N1 M2 global
+reference); the longest matching record wins, ties broken by smallest id. The
+subtype panel is stricter: a candidate must match **both subtype and protein**.
+The mapper first tries the paper's neutral-strain background sequences; if the
+background reproduces the reported residue it resolves normally. If the
+background has a different residue at the position, or numbering cannot be
+resolved even with backgrounds, the mapper falls back to the subtype panel
+(`select_fallback`: requires `residue(position) == reported residue`, tie-break
+exact subtype → exact protein → length closest to median → smallest id). A
+panel hit yields `resolved_fallback`; a panel miss keeps the original failure
+status (`numbering_unresolved` / `ambiguous`) with the miss reason appended.
+Records with no background sequences go straight to the panel and report
+`strain_not_found` if it also misses.
+
+**CLI.** `run_round.py --alignment-template PATH` (JSON file; enables alignment)
+or `--no-alignment` (force off); the run summary prints the alignment status line.
+
 ---
 
 ## 10. Events & observability
@@ -656,6 +752,11 @@ Single static page served by FastAPI at `/` (mounted last so `/api/*` wins). Pla
 - Section 2 "Query run": query input, same fields editor, dataset name (optional), Submit → `POST /api/runs`.
 - Section 3 "Run monitor": run id input + poll `GET /api/runs/{id}` every 2 s; show status, per-paper status badges, live event log (from `/events`), and final JSON in a `<pre>`; Cancel button.
 - Sections 4 "Datasets": create form + list + records viewer.
+- Section 5 "Sequence alignment (optional)": enable checkbox, five mapping
+  dropdowns populated from the active fields editor (mutation/protein required),
+  global + subtype FASTA textareas, output-field checkboxes, and dataset-scoped
+  Save/Load/Clear of the template via the alignment-template endpoints. Both
+  run sections submit the template when enabled.
 No framework, no build step, no styling framework beyond minimal CSS.
 
 ---
@@ -681,6 +782,10 @@ No framework, no build step, no styling framework beyond minimal CSS.
 - PDF run: upload 1–2 real article PDFs → run completes; JSON shows per-paper records; `_reviewer_verdict` present.
 - Query run: real PubMed query → ranking event shows picks with reasons; fetch failures backfilled; ≤ N papers extracted.
 - Dataset: register → run with `dataset_name` → rows in `ds_{name}`; unknown name → 400.
+- Alignment: enable with a template → run completes → `alignment_*` keys in run-JSON
+  records, `alignment_*` columns in the dataset, mapper artifacts under
+  `cache/alignment/{run_id}/`, `RunResult.alignment` summary populated; disabled run
+  → no alignment keys.
 - Cancel mid-run → status `cancelled`, no further LLM calls.
 - `log_prompts=true` run → `llm_calls` rows populated.
 - Loop protection: force a low-quality extraction (tiny max_tokens) → budget exhaustion → accepted with `finish_reason="step budget exhausted (N steps)"` and best-effort records.
