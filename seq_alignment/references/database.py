@@ -5,8 +5,12 @@ Two curated FASTA files back the mapper:
 * ``global_reference.fasta`` - the canonical coordinate system. One sequence per
   protein, all from the same strain (A/California/07/2009 H1N1). Every reported
   position is expressed in this numbering: Met1 = 1, signal peptide included.
+  Selection matches on protein only - the subtype of a global record is
+  irrelevant.
 * ``subtype_reference.fasta`` - a panel of subtype sequences used by the fallback
-  path when the neutral strain cannot be resolved.
+  path when the neutral strain cannot be resolved or its numbering does not
+  reproduce the paper's mutation. Panel selection requires both protein and
+  subtype to match.
 
 Protein and subtype are read from the underscore-delimited FASTA identifier
 (``{protein}_{subtype}_...``), never from the free-form description.
@@ -101,12 +105,12 @@ class ReferenceDB:
         return 0
 
     def select_global(self, protein: str, subtype: str) -> ReferenceMatch | None:
-        """Select the global reference for a protein.
+        """Select the global reference for a protein, ignoring the subtype.
 
-        The global file defines one coordinate system per protein, so the
-        subtype only breaks ties when several records exist for the same
-        protein. A subtype mismatch is reported as a warning, never a failure:
-        an H3 HA mutation is still expressed in the H1 global coordinates.
+        The global file defines one coordinate system per protein, so any
+        record for that protein serves as the global reference regardless of
+        its subtype. When several records exist, the longest sequence wins and
+        ties break on the lexicographically smallest id.
         """
         protein = (protein or "").strip().upper()
         if not protein:
@@ -117,33 +121,11 @@ class ReferenceDB:
             return None
 
         wanted = subtype_for_protein(subtype, protein)
-        canonical = normalize_subtype(subtype)
-
-        exact: list[FastaRecord] = []
-        for record in candidates:
-            rec_subtype = (record.subtype or "").upper()
-            if not wanted:
-                continue
-            if rec_subtype == wanted.upper():
-                exact.append(record)
-            elif canonical and normalize_subtype(rec_subtype) == canonical:
-                exact.append(record)
-
-        warnings: list[str] = []
-        if exact:
-            chosen = sorted(exact, key=lambda r: (-r.length, r.id))[0]
-        else:
-            chosen = sorted(candidates, key=lambda r: (-r.length, r.id))[0]
-            if wanted:
-                warnings.append(
-                    f"global reference for {protein} is {chosen.subtype or 'unknown subtype'} "
-                    f"({chosen.id}); paper subtype {canonical or wanted} mapped onto it"
-                )
+        chosen = sorted(candidates, key=lambda r: (-r.length, r.id))[0]
 
         return ReferenceMatch(
             record=chosen,
-            signal_peptide=self._signal_peptide(chosen, protein, wanted or canonical),
-            warnings=warnings,
+            signal_peptide=self._signal_peptide(chosen, protein, wanted),
         )
 
     # ------------------------------------------------------------------
