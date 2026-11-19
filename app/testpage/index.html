@@ -102,6 +102,33 @@
     <div id="ds-list"></div>
     <pre id="ds-records">dataset records appear here</pre>
   </section>
+
+  <section class="wide">
+    <h2>5 · Sequence alignment (optional, runs after extraction)</h2>
+    <div class="checkbox"><input type="checkbox" id="al-enable"> <span>Enable sequence alignment for the next run</span></div>
+    <label>Field mapping (which extracted fields feed the aligner)</label>
+    <div class="row">
+      <select id="al-map-mutation"></select>
+      <select id="al-map-protein"></select>
+      <select id="al-map-subtype"></select>
+      <select id="al-map-neutral_strain"></select>
+      <select id="al-map-numbering_hint"></select>
+    </div>
+    <div class="muted">dropdowns: mutation · protein · subtype · neutral_strain · numbering_hint (options come from the fields editor above)</div>
+    <label>Global reference sequences (FASTA)</label>
+    <textarea id="al-global-fasta" placeholder=">ref_HA_global&#10;MKAKLLVLLYAFSLG..."></textarea>
+    <label>Subtype reference sequences (FASTA, optional)</label>
+    <textarea id="al-subtype-fasta" placeholder=">ref_HA_H3&#10;..."></textarea>
+    <label>Output values to append to extraction results</label>
+    <div id="al-outputs" style="display: flex; flex-wrap: wrap; gap: 4px 14px;"></div>
+    <div class="row" style="margin-top: 10px;">
+      <input type="text" id="al-dataset" placeholder="dataset name (for saving/loading template)">
+      <button class="secondary" onclick="saveAlignmentTemplate()">Save as dataset default</button>
+      <button class="secondary" onclick="loadAlignmentTemplate()">Load saved</button>
+      <button class="danger" onclick="clearAlignmentTemplate()">Clear saved</button>
+    </div>
+    <div class="muted">status is always appended; selected fields become alignment_&lt;field&gt; columns in the run JSON and dataset.</div>
+  </section>
 </main>
 <script src="/app.js"></script>
 </body>
