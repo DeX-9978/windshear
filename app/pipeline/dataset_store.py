@@ -113,25 +113,120 @@ def list_datasets() -> list[dict]:
         conn.close()
 
 
-def write_records(name: str, field_names: list[str], rows: list[dict]) -> int:
+def write_records(name: str, field_names: list[str], rows: list[dict]) -> list[int]:
+    """Insert rows and return their rowids (empty list when nothing to write)."""
     if not rows:
         log.info("dataset write skipped name=%r: no rows", name)
-        return 0
+        return []
     columns = [_sanitize_column(f) for f in field_names]
     columns += ["external_id", "title", "year", "doi", "record_index", "extracted_at"]
     placeholders = ", ".join("?" for _ in columns)
     quoted = ", ".join(f'"{c}"' for c in columns)
     conn = connect()
     try:
+        rowids: list[int] = []
         with conn:
             for row in rows:
                 values = [row.get(c) for c in columns]
-                conn.execute(
+                cursor = conn.execute(
                     f'INSERT INTO "{_table_name(name)}" ({quoted}) VALUES ({placeholders})',
                     values,
                 )
+                rowids.append(int(cursor.lastrowid))
         log.info("dataset write name=%r rows=%d columns=%d", name, len(rows), len(columns))
-        return len(rows)
+        return rowids
+    finally:
+        conn.close()
+
+
+def save_alignment_template(name: str, template: dict) -> None:
+    conn = connect()
+    try:
+        with conn:
+            updated = conn.execute(
+                "UPDATE datasets SET alignment_template = ? WHERE name = ?",
+                (json.dumps(template), name),
+            ).rowcount
+        if not updated:
+            raise DatasetNotFoundError(name)
+        log.info("alignment template saved dataset=%r", name)
+    finally:
+        conn.close()
+
+
+def get_alignment_template(name: str) -> dict | None:
+    conn = connect()
+    try:
+        row = conn.execute(
+            "SELECT alignment_template FROM datasets WHERE name = ?", (name,)
+        ).fetchone()
+        if not row or not row["alignment_template"]:
+            return None
+        return json.loads(row["alignment_template"])
+    finally:
+        conn.close()
+
+
+def clear_alignment_template(name: str) -> None:
+    conn = connect()
+    try:
+        with conn:
+            updated = conn.execute(
+                "UPDATE datasets SET alignment_template = NULL WHERE name = ?",
+                (name,),
+            ).rowcount
+        if not updated:
+            raise DatasetNotFoundError(name)
+        log.info("alignment template cleared dataset=%r", name)
+    finally:
+        conn.close()
+
+
+def ensure_alignment_columns(name: str, columns: list[str]) -> None:
+    """Add any missing ``alignment_{field}`` columns to the dataset table."""
+    if not columns:
+        return
+    conn = connect()
+    try:
+        existing = {
+            row["name"]
+            for row in conn.execute(f'PRAGMA table_info("{_table_name(name)}")').fetchall()
+        }
+        with conn:
+            for column in columns:
+                sanitized = _sanitize_column(f"alignment_{column}")
+                if sanitized not in existing:
+                    conn.execute(
+                        f'ALTER TABLE "{_table_name(name)}" ADD COLUMN "{sanitized}" TEXT'
+                    )
+    finally:
+        conn.close()
+
+
+def update_alignment_results(
+    name: str, rowids: list[int], columns: list[str], rows: list[dict]
+) -> None:
+    """Write alignment output values onto dataset rows by rowid."""
+    if not rowids or not columns:
+        return
+    conn = connect()
+    try:
+        with conn:
+            for rowid, row in zip(rowids, rows):
+                assignments = ", ".join(
+                    f'"{_sanitize_column(f"alignment_{c}")}" = ?' for c in columns
+                )
+                values = [row.get(c) for c in columns]
+                conn.execute(
+                    f'UPDATE "{_table_name(name)}" SET {assignments} WHERE rowid = ?',
+                    [*values, rowid],
+                )
+        log.info(
+            "alignment results written dataset=%r rows=%d columns=%d",
+            name,
+            len(rowids),
+            len(columns),
+        )
     finally:
         conn.close()
 
