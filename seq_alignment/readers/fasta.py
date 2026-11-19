@@ -240,6 +240,11 @@ def parse_fasta_text(text: str) -> list[FastaRecord]:
     return records
 
 
+def read_fasta_text(text: str) -> list[FastaRecord]:
+    """Alias of :func:`parse_fasta_text` for pipeline callers."""
+    return parse_fasta_text(text)
+
+
 def read_fasta(path: str | Path) -> list[FastaRecord]:
     """Read a FASTA file into records."""
     text = Path(path).read_text(encoding="utf-8")
