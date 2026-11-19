@@ -50,6 +50,118 @@ function buildContext(goalId, fieldsId, multiId) {
   };
 }
 
+const ALIGNMENT_OUTPUT_FIELDS = [
+  "inferred_numbering", "paper_position", "background_position", "global_position",
+  "global_reference_aa", "background_aa", "mutant_aa", "global_mutation_1letter",
+  "global_mutation_3letter", "accession", "identity", "coverage", "confidence", "warnings",
+];
+const ALIGNMENT_MAP_ROLES = ["mutation", "protein", "subtype", "neutral_strain", "numbering_hint"];
+
+function refreshAlignmentMapOptions() {
+  const names = new Set();
+  for (const containerId of ["pdf-fields", "q-fields"]) {
+    for (const f of readFields(containerId)) names.add(f.name);
+  }
+  for (const role of ALIGNMENT_MAP_ROLES) {
+    const select = $(`al-map-${role}`);
+    if (!select) continue;
+    const previous = select.value;
+    select.innerHTML = "";
+    const none = document.createElement("option");
+    none.value = "";
+    none.textContent = role + ": (not mapped)";
+    select.appendChild(none);
+    for (const name of names) {
+      const opt = document.createElement("option");
+      opt.value = name;
+      opt.textContent = name;
+      select.appendChild(opt);
+    }
+    if ([...select.options].some((o) => o.value === previous)) select.value = previous;
+  }
+}
+
+function buildAlignmentTemplate() {
+  const mapping = {};
+  for (const role of ALIGNMENT_MAP_ROLES) {
+    mapping[role] = $(`al-map-${role}`).value || null;
+  }
+  const output_fields = ALIGNMENT_OUTPUT_FIELDS.filter((name) => $(`al-out-${name}`).checked);
+  return {
+    mapping,
+    references: {
+      global_fasta: $("al-global-fasta").value,
+      subtype_fasta: $("al-subtype-fasta").value || null,
+    },
+    output_fields,
+  };
+}
+
+function applyAlignmentTemplate(template) {
+  if (!template) return;
+  const mapping = template.mapping || {};
+  for (const role of ALIGNMENT_MAP_ROLES) {
+    const select = $(`al-map-${role}`);
+    if (select) select.value = mapping[role] || "";
+  }
+  const refs = template.references || {};
+  $("al-global-fasta").value = refs.global_fasta || "";
+  $("al-subtype-fasta").value = refs.subtype_fasta || "";
+  const selected = new Set(template.output_fields || []);
+  for (const name of ALIGNMENT_OUTPUT_FIELDS) {
+    $(`al-out-${name}`).checked = selected.has(name);
+  }
+}
+
+function alignmentEnabled() {
+  return $("al-enable").checked;
+}
+
+function validateAlignmentForm() {
+  if (!alignmentEnabled()) return null;
+  const template = buildAlignmentTemplate();
+  if (!template.mapping.mutation) return "alignment: map the mutation field";
+  if (!template.mapping.protein) return "alignment: map the protein field";
+  if (!template.references.global_fasta.trim()) return "alignment: global reference FASTA is required";
+  if (!template.output_fields.length) return "alignment: select at least one output value";
+  return template;
+}
+
+async function saveAlignmentTemplate() {
+  const name = $("al-dataset").value.trim();
+  if (!name) return alert("enter a dataset name to save the template");
+  const template = buildAlignmentTemplate();
+  try {
+    await api("PUT", `/api/datasets/${encodeURIComponent(name)}/alignment-template`, template);
+    alert("alignment template saved as dataset default");
+  } catch (e) {
+    alert("save failed: " + e.message);
+  }
+}
+
+async function loadAlignmentTemplate() {
+  const name = $("al-dataset").value.trim();
+  if (!name) return alert("enter a dataset name");
+  try {
+    const data = await api("GET", `/api/datasets/${encodeURIComponent(name)}/alignment-template`);
+    if (!data.alignment_template) return alert("no saved alignment template for " + name);
+    applyAlignmentTemplate(data.alignment_template);
+  } catch (e) {
+    alert("load failed: " + e.message);
+  }
+}
+
+async function clearAlignmentTemplate() {
+  const name = $("al-dataset").value.trim();
+  if (!name) return alert("enter a dataset name");
+  try {
+    await api("DELETE", `/api/datasets/${encodeURIComponent(name)}/alignment-template`);
+    alert("saved alignment template cleared");
+  } catch (e) {
+    alert("clear failed: " + e.message);
+  }
+}
+
 async function api(method, url, body, isForm) {
   const options = { method, headers: {} };
   if (body !== undefined) {
@@ -92,6 +204,12 @@ async function submitPdf() {
   const ds = $("pdf-dataset").value.trim();
   if (ds) form.append("dataset_name", ds);
   form.append("log_prompts", $("pdf-logprompts").checked);
+  const alignment = validateAlignmentForm();
+  if (typeof alignment === "string") return alert(alignment);
+  if (alignment) {
+    form.append("alignment_template", JSON.stringify(alignment));
+    form.append("alignment_enabled", "true");
+  }
   try {
     const result = await api("POST", "/api/runs/pdf", form, true);
     $("mon-run").value = result.run_id;
@@ -112,6 +230,12 @@ async function submitQuery() {
   const ds = $("q-dataset").value.trim();
   if (ds) body.dataset_name = ds;
   body.log_prompts = $("q-logprompts").checked;
+  const alignment = validateAlignmentForm();
+  if (typeof alignment === "string") return alert(alignment);
+  if (alignment) {
+    body.alignment_template = alignment;
+    body.alignment_enabled = true;
+  }
   try {
     const result = await api("POST", "/api/runs", body);
     $("mon-run").value = result.run_id;
@@ -256,6 +380,33 @@ addField("q-fields", "strain_neutral_year", "Year in which the reference strain 
 addField("q-fields", "strain_mutant_year", "Year in which the mutant strain was collected. Digits only.");
 addField("q-fields", "Evidence", "Verbatim sentence copied exactly from the paper supporting this record. Never paraphrase.");
 
+function initAlignmentOutputs() {
+  const container = $("al-outputs");
+  for (const name of ALIGNMENT_OUTPUT_FIELDS) {
+    const label = document.createElement("label");
+    label.className = "checkbox";
+    label.style.marginTop = "0";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.id = `al-out-${name}`;
+    label.append(box, document.createTextNode(name));
+    container.appendChild(label);
+  }
+  $("al-out-identity").checked = true;
+  $("al-out-coverage").checked = true;
+  $("al-out-accession").checked = true;
+  $("al-out-global_mutation_1letter").checked = true;
+}
+
+function initAlignmentSection() {
+  initAlignmentOutputs();
+  refreshAlignmentMapOptions();
+  for (const containerId of ["pdf-fields", "q-fields"]) {
+    $(containerId).addEventListener("input", refreshAlignmentMapOptions);
+  }
+}
+
+initAlignmentSection();
 checkHealth();
 loadDatasets();
 
