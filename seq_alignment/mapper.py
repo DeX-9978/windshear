@@ -505,14 +505,37 @@ class MutationMapper:
 
         # --- no background for this record -> fallback path ------------
         if sequence is None:
-            return self._fallback(record, mutation, context, base)
+            attempted = self._fallback(record, mutation, context, base)
+            if attempted is not None:
+                return attempted
+            return base
 
         # --- numbering unresolved -------------------------------------
         if numbering is None or numbering.offset is None:
             # Without any background sequence there is nothing to infer from, so
-            # the fallback panel is the only remaining route.
+            # the fallback panel is the only remaining route. With backgrounds
+            # present the group inference simply failed for this record, which
+            # is the same dead end - the panel gets one attempt before the
+            # original failure is reported.
             if not backgrounds:
-                return self._fallback(record, mutation, context, base)
+                attempted = self._fallback(record, mutation, context, base)
+                if attempted is not None:
+                    return attempted
+                return base
+            attempted = self._fallback(
+                record,
+                mutation,
+                context,
+                base,
+                miss_status=(
+                    Status.AMBIGUOUS.value
+                    if numbering is not None and numbering.outcome == "ambiguous"
+                    else Status.NUMBERING_UNRESOLVED.value
+                ),
+                miss_error=numbering.evidence if numbering else "numbering not inferred",
+            )
+            if attempted is not None:
+                return attempted
             base.status = (
                 Status.AMBIGUOUS.value
                 if numbering is not None and numbering.outcome == "ambiguous"
@@ -521,6 +544,8 @@ class MutationMapper:
             base.error = numbering.evidence if numbering else "numbering not inferred"
             if 1 <= mutation.position <= len(sequence):
                 base.background_aa = sequence[mutation.position - 1].upper()
+            if numbering is not None and numbering.outcome == "ambiguous":
+                self._ambiguous_hypotheses(record, mutation, context, base, numbering)
             return base
 
         # A paper can report mutations against several strains with different
@@ -549,8 +574,23 @@ class MutationMapper:
         # The offset must reproduce the paper's reference residue in *this*
         # record's background. When it does not, the paper's numbering cannot be
         # reconciled with the background sequence for this mutation, and any
-        # coordinate derived from it would be wrong.
+        # coordinate derived from it would be wrong. The subtype panel gets one
+        # attempt before the mismatch is reported.
         if base.background_aa is not None and base.background_aa != mutation.ref_aa:
+            attempted = self._fallback(
+                record,
+                mutation,
+                context,
+                base,
+                miss_status=Status.NUMBERING_UNRESOLVED.value,
+                miss_error=(
+                    f"background has {base.background_aa} at position {background_position} "
+                    f"but the paper reports {mutation.ref_aa}; no candidate numbering "
+                    f"reproduces this mutation"
+                ),
+            )
+            if attempted is not None:
+                return attempted
             base.status = Status.NUMBERING_UNRESOLVED.value
             base.error = (
                 f"background has {base.background_aa} at position {background_position} "
@@ -561,7 +601,17 @@ class MutationMapper:
 
         # --- alignment failed -> fallback path -------------------------
         if alignment_map is None:
-            return self._fallback(record, mutation, context, base)
+            attempted = self._fallback(
+                record,
+                mutation,
+                context,
+                base,
+                miss_status=Status.ALIGNMENT_FAILED.value,
+                miss_error=f"no alignment for background {strain!r}",
+            )
+            if attempted is not None:
+                return attempted
+            return base
 
         base.accession = accession
         base.identity = alignment_map.metrics.identity
@@ -610,26 +660,134 @@ class MutationMapper:
         return base
 
     # ------------------------------------------------------------------
+    def _tied_offsets(self, numbering: NumberingResult) -> list[int]:
+        """Offsets that tie for best when numbering inference is ambiguous.
+
+        ``support`` counts the records each offset uniquely explains, so the
+        tied offsets are the ones with the most support. Without support data
+        the scored candidates are used instead (best score, positive only).
+        """
+        if numbering.support:
+            best = max(numbering.support.values())
+            tied = sorted(o for o, n in numbering.support.items() if n == best)
+            if tied:
+                return tied
+        scored = [
+            (c.get("score", 0), int(c.get("offset", 0)))
+            for c in numbering.candidates
+            if c.get("score", 0) > 0
+        ]
+        if not scored:
+            return []
+        best = max(score for score, _ in scored)
+        return sorted(offset for score, offset in scored if score == best)
+
+    def _ambiguous_hypotheses(self, record, mutation, context, base, numbering) -> None:
+        """Fill ``base`` with one result per tied numbering hypothesis.
+
+        Each hypothesis gets its own background position, global position and
+        global mutation; the per-field values are joined with "," so both
+        readings survive into the final extraction output. The status stays
+        ``ambiguous`` - nothing here decides between the hypotheses.
+        """
+        offsets = self._tied_offsets(numbering)
+        if not offsets:
+            return
+        strain = (record.neutral_strain or "").strip()
+        sequence = context.backgrounds.get(strain)
+        alignment_map = context.alignments.get(strain)
+        if sequence is None and context.backgrounds:
+            group_strain = next(iter(context.backgrounds))
+            sequence = context.backgrounds[group_strain]
+            alignment_map = context.alignments.get(group_strain)
+
+        global_positions: list[str] = []
+        global_aas: list[str] = []
+        mutations_1: list[str] = []
+        mutations_3: list[str] = []
+        background_positions: list[str] = []
+        background_aas: list[str] = []
+        for offset in offsets:
+            background_position = mutation.position + offset
+            background_positions.append(str(background_position))
+            background_aa = None
+            if 1 <= background_position <= len(sequence):
+                background_aa = sequence[background_position - 1].upper()
+            background_aas.append(background_aa or "-")
+            global_position = alignment_map.global_position(background_position) if alignment_map else None
+            global_positions.append(str(global_position) if global_position is not None else "")
+            global_aa = alignment_map.ref_residue_at_query(background_position) if alignment_map else None
+            global_aas.append(global_aa or "-")
+            if global_position is not None:
+                ref_for_mutation = global_aa or mutation.ref_aa
+                mutations_1.append(f"{ref_for_mutation}{global_position}{mutation.mutant_aa}")
+                three = to_three_letter(mutation.mutant_aa)
+                ref_three = to_three_letter(ref_for_mutation)
+                mutations_3.append(
+                    f"{ref_three}{global_position}{three}" if three and ref_three else ""
+                )
+            else:
+                mutations_1.append("")
+                mutations_3.append("")
+
+        base.background_position = background_positions[0]
+        base.background_aa = background_aas[0]
+        base.global_position = (
+            int(global_positions[0]) if global_positions[0] else None
+        )
+        base.global_reference_aa = global_aas[0]
+        base.global_mutation_1letter = ",".join(mutations_1)
+        base.global_mutation_3letter = ",".join(mutations_3)
+        base.warnings.append(
+            "ambiguous numbering: both hypotheses reported ("
+            + ", ".join(
+                f"{numbering.offset_schemes.get(o, f'offset{o:+d}')} (offset {o:+d})"
+                for o in offsets
+            )
+            + ")"
+        )
+        self._emit(
+            "record_ambiguous_hypotheses",
+            record_id=record.record_id,
+            mutation=record.mutation,
+            protein=record.protein,
+            subtype=record.subtype,
+            offsets=offsets,
+            global_positions=global_positions,
+            global_mutations=mutations_1,
+        )
+
+    # ------------------------------------------------------------------
     def _fallback(
         self,
         record: ExtractedRecord,
         mutation: Any,
         context: GroupContext,
         base: MappingResult,
-    ) -> MappingResult:
+        miss_status: str | None = None,
+        miss_error: str | None = None,
+    ) -> MappingResult | None:
         """Resolve from the subtype panel when the background is unavailable.
 
         The panel sequence stands in for the background, so the paper's
         numbering is assumed to be the panel's numbering. The panel sequence is
         still aligned to the global reference, so the reported coordinate is a
         genuine global coordinate rather than the paper's raw position.
+
+        ``miss_status``/``miss_error`` override the failure reported when the
+        panel has no match - callers that reach the fallback after a real
+        failure (unresolved numbering, residue mismatch) keep their original
+        status instead of a misleading "strain not found". Returns ``None`` on
+        a miss so the caller can fall through to its own failure path.
         """
         chosen = self.references.select_fallback(
             record.protein, record.subtype, mutation.position, mutation.ref_aa
         )
         if chosen is None:
-            base.status = Status.STRAIN_NOT_FOUND.value
-            base.error = context.failure_reason or "no background sequence and no subtype-panel match"
+            base.status = miss_status or Status.STRAIN_NOT_FOUND.value
+            base.error = miss_error or context.failure_reason or (
+                "no background sequence and no subtype-panel match"
+            )
             base.warnings.append(self._fallback_miss_reason(record, mutation))
             log.warning(
                 "fallback miss",
@@ -644,7 +802,7 @@ class MutationMapper:
                     }
                 },
             )
-            return base
+            return None
 
         log.info(
             "fallback selected",
