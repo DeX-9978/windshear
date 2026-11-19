@@ -42,3 +42,46 @@ async def get_records(
     count, records = await asyncio.to_thread(dataset_store.get_records, name, limit, offset)
     log.debug("dataset records name=%r count=%d returned=%d", name, count, len(records))
     return {"name": name, "count": count, "records": records}
+
+
+@router.get("/api/datasets/{name}/alignment-template")
+async def get_alignment_template(name: str) -> dict:
+    import asyncio
+
+    if not dataset_store.dataset_exists(name):
+        raise HTTPException(status_code=404, detail=f"dataset {name!r} not found")
+    template = await asyncio.to_thread(dataset_store.get_alignment_template, name)
+    return {"name": name, "alignment_template": template}
+
+
+@router.put("/api/datasets/{name}/alignment-template")
+async def save_alignment_template(name: str, template: dict) -> dict:
+    import asyncio
+
+    from app.models import AlignmentTemplate
+
+    if not dataset_store.dataset_exists(name):
+        raise HTTPException(status_code=404, detail=f"dataset {name!r} not found")
+    try:
+        parsed = AlignmentTemplate.from_dict(template)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"invalid alignment template: {exc}")
+    dataset = await asyncio.to_thread(dataset_store.get_dataset, name)
+    field_names = [f["name"] for f in (dataset or {}).get("fields", [])]
+    problems = parsed.validate(field_names)
+    if problems:
+        raise HTTPException(status_code=400, detail="; ".join(problems))
+    await asyncio.to_thread(dataset_store.save_alignment_template, name, parsed.to_dict())
+    log.info("alignment template saved dataset=%r", name)
+    return {"name": name, "saved": True}
+
+
+@router.delete("/api/datasets/{name}/alignment-template")
+async def clear_alignment_template(name: str) -> dict:
+    import asyncio
+
+    if not dataset_store.dataset_exists(name):
+        raise HTTPException(status_code=404, detail=f"dataset {name!r} not found")
+    await asyncio.to_thread(dataset_store.clear_alignment_template, name)
+    log.info("alignment template cleared dataset=%r", name)
+    return {"name": name, "cleared": True}
