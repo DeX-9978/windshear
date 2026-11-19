@@ -70,6 +70,36 @@ class _EmitterHandler(logging.Handler):
                 pass
 
 
+class TextRunFormatter(logging.Formatter):
+    """Human-readable formatter for the cumulative ``alignment.log``.
+
+    Mirrors the windshear app's line style (``ts LEVEL [run_id] name: msg``)
+    and appends the structured event fields so a line stays greppable without
+    being JSON.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "%(asctime)s %(levelname)-8s [%(run_id)s] %(name)s: %(message)s",
+            "%Y-%m-%dT%H:%M:%S%z",
+        )
+
+    def format(self, record: logging.LogRecord) -> str:
+        record.run_id = getattr(record, "run_id", None) or "-"
+        line = super().format(record)
+        extra = getattr(record, "extra_fields", None)
+        if isinstance(extra, dict) and extra:
+            parts = []
+            for key, value in extra.items():
+                if isinstance(value, (dict, list)):
+                    text = json.dumps(value, ensure_ascii=False, default=str)
+                else:
+                    text = str(value)
+                parts.append(f"{key}={text}")
+            line = f"{line} | {' '.join(parts)}"
+        return line
+
+
 _CONFIGURED = False
 
 
@@ -120,6 +150,27 @@ def attach_run_file(log_dir: Path, run_id: str) -> tuple[logging.Handler, Path]:
     handler = logging.FileHandler(target, encoding="utf-8")
     handler.setFormatter(JsonFormatter())
     logging.getLogger("seq_alignment").addHandler(handler)
+    return handler, target
+
+
+def attach_alignment_log(log_dir: Path) -> tuple[logging.Handler, Path]:
+    """Attach the cumulative ``logs/sequence_alignment/alignment.log`` file.
+
+    One shared, human-readable file across all runs (unlike the per-run JSONL
+    files), so alignment activity can be reviewed without knowing run ids.
+    Idempotent: an existing handler for the same file is reused, so repeated
+    runs never duplicate lines.
+    """
+    target = log_dir / "sequence_alignment" / "alignment.log"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    root = logging.getLogger("seq_alignment")
+    resolved = str(target.resolve())
+    for existing in root.handlers:
+        if isinstance(existing, logging.FileHandler) and existing.baseFilename == resolved:
+            return existing, target
+    handler = logging.FileHandler(target, encoding="utf-8")
+    handler.setFormatter(TextRunFormatter())
+    root.addHandler(handler)
     return handler, target
 
 
