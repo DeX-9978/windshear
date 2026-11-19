@@ -60,6 +60,7 @@ class AgenticGraphState(TypedDict, total=False):
     review_repair_used: bool
     pre_repair_snapshot: list[dict] | None
     repair_stalls: int
+    records_deleted_last_repair: int
     accepted: list[dict]
     quarantined: list[dict]
 
@@ -114,6 +115,23 @@ def _assign_record_ids(records: list[dict]) -> None:
         record["record_id"] = f"r{index}"
 
 
+def _record_is_empty(record: dict) -> bool:
+    """True when no domain field carries a value.
+
+    Ignores private keys (_chunk_index, _deleted, ...), record_id, and error:
+    a record with only an error message and no extracted data is still empty.
+    """
+    for name, value in record.items():
+        if name.startswith("_") or name in ("record_id", "error"):
+            continue
+        if isinstance(value, str):
+            if value.strip():
+                return False
+        elif value is not None:
+            return False
+    return True
+
+
 def _issue_key(issue: dict) -> tuple:
     return (issue.get("record_id"), issue.get("field"), issue.get("op"))
 
@@ -130,11 +148,38 @@ def _dedupe_issues(issues: list[dict]) -> list[dict]:
     return unique
 
 
+def _drop_unsupported_deletes(issues: list[dict], text: str) -> tuple[list[dict], int]:
+    """Drop op=delete issues whose evidence is not a verbatim quote from the text.
+
+    A delete removes a whole record, so its evidence must come from the source
+    text itself; a quote lifted from a cited study's description does not
+    qualify as proof that the record is out of scope.
+    """
+    from app.agent.agent_tools import _quote_supported
+
+    kept: list[dict] = []
+    dropped = 0
+    for issue in issues:
+        if issue.get("op") == "delete" and not _quote_supported(
+            issue.get("evidence") or "", text
+        ):
+            dropped += 1
+            log.info(
+                "agentic critique dropped delete issue record=%s field=%s:"
+                " evidence not verbatim in source text",
+                issue.get("record_id"),
+                issue.get("field"),
+            )
+            continue
+        kept.append(issue)
+    return kept, dropped
+
+
 def _legal_actions(state: AgenticGraphState) -> list[str]:
     if state.get("forced_critique"):
         return ["critique", "finish"]
     actions = ["lookup", "critique", "repair", "review", "finish"]
-    if not state.get("records"):
+    if not state.get("records") or state.get("records_deleted_last_repair"):
         actions.insert(0, "extract")
     if state.get("review_repair_used"):
         actions.remove("review")
@@ -189,6 +234,7 @@ def _view(state: AgenticGraphState, context: ExtractionContext, max_steps: int) 
         "last_result_summary": state.get("last_result_summary"),
         "action_counts": dict(tool_counts),
         "forced_critique": state.get("forced_critique", False),
+        "records_deleted_last_repair": state.get("records_deleted_last_repair", 0),
     }
 
 
@@ -218,7 +264,7 @@ def _quote_check_records(records: list[dict], text: str) -> None:
 
 
 def _run_auto_checks(state: AgenticGraphState, context: ExtractionContext) -> None:
-    """Post-tool hygiene: drop deleted records, dedupe, re-stamp ids."""
+    """Post-tool hygiene: drop deleted/empty records, dedupe, re-stamp ids."""
     from app.agent.agent_tools import _identity_key
 
     records = state.get("records") or []
@@ -228,6 +274,13 @@ def _run_auto_checks(state: AgenticGraphState, context: ExtractionContext) -> No
         log.info(
             "agentic auto-check dropped %d deleted record(s)", dropped
         )
+    content = [r for r in kept if not _record_is_empty(r)]
+    dropped_empty = len(kept) - len(content)
+    if dropped_empty:
+        log.info(
+            "agentic auto-check dropped %d empty record(s)", dropped_empty
+        )
+    kept = content
     unique: list[dict] = []
     seen: dict[str, dict] = {}
     for record in kept:
@@ -417,6 +470,7 @@ async def _tool_execute(state: AgenticGraphState) -> AgenticGraphState:
     started = time.perf_counter()
     changed = False
     summary = ""
+    deleted = 0
     try:
         if action == "extract":
             new_records, summary = await agent_tools.agentic_extract(
@@ -441,6 +495,12 @@ async def _tool_execute(state: AgenticGraphState) -> AgenticGraphState:
                 records,
             )
             issues = _dedupe_issues(new_issues)
+            issues, dropped_deletes = _drop_unsupported_deletes(issues, ctx.text)
+            if dropped_deletes:
+                summary = (
+                    f"{summary}; dropped {dropped_deletes} delete issue(s)"
+                    " with unsupported evidence"
+                )
             changed = False
         elif action == "repair":
             resolved, summary = await agent_tools.agentic_repair(
@@ -454,6 +514,14 @@ async def _tool_execute(state: AgenticGraphState) -> AgenticGraphState:
                 issues,
             )
             _assign_record_ids(records)
+            # Only content-bearing deletions set the rebuild hint: deleting an
+            # empty placeholder record is cleanup, not data loss, and must not
+            # trigger a full re-extract that discards repair corrections.
+            deleted = sum(
+                1
+                for r in records
+                if r.get("_deleted") and not _record_is_empty(r)
+            )
             # Drop every adjudicated issue, including skipped ones: a skip is a
             # final answer, and keeping it open makes the decide loop re-offer
             # the same issue until the step budget is exhausted.
@@ -536,6 +604,10 @@ async def _tool_execute(state: AgenticGraphState) -> AgenticGraphState:
     }
     if action == "critique":
         update["forced_critique"] = False
+    if action == "repair":
+        update["records_deleted_last_repair"] = deleted
+    if action == "extract":
+        update["records_deleted_last_repair"] = 0
     if action == "review":
         update["pre_repair_snapshot"] = agent_tools.snapshot_records(records)
 
@@ -835,6 +907,7 @@ async def run_paper_agent(
         "review_repair_used": False,
         "pre_repair_snapshot": None,
         "repair_stalls": 0,
+        "records_deleted_last_repair": 0,
     }
     ctx = AgenticCtx(
         client=state.client,
