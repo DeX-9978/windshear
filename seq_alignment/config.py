@@ -54,32 +54,9 @@ PROTEIN_PRODUCT_ALIASES: dict[str, tuple[str, ...]] = {
     "NB": ("nb", "nb protein"),
 }
 
-# Proteins whose mature form has no cleaved signal peptide. Only HA carries a
-# cleaved signal peptide among the influenza proteins; NA has none despite
-# being a surface glycoprotein.
-NO_SIGNAL_PEPTIDE: frozenset[str] = frozenset(
-    {
-        "NA",
-        "M1",
-        "M2",
-        "BM2",
-        "NP",
-        "NS1",
-        "NS2",
-        "NEP",
-        "NB",
-        "PB1",
-        "PB1-F2",
-        "PB2",
-        "PA",
-        "PA-X",
-    }
-)
-
 # Signal peptide sequences per HA subtype. The reference FASTA files carry no
 # signal-peptide annotation, so these are the only source. Only HA carries a
-# cleaved signal peptide among the influenza proteins (see
-# ``NO_SIGNAL_PEPTIDE``).
+# cleaved signal peptide among the influenza proteins.
 SIGNAL_PEPTIDES: dict[str, str] = {
     "H1": "MKANLLVLLCALAAADA",
     "H2": "MAIIYLILLFTAVRG",
@@ -204,7 +181,12 @@ def _ha_subtype_token(subtype: str) -> str:
     return text
 
 
-def locate_mature_start(sequence: str, subtype: str) -> int | None:
+# The motif table above describes HA; other proteins have no motif and fall
+# through to the length table, then to 0 (no signal peptide).
+_MATURE_START_PROTEIN = "HA"
+
+
+def locate_mature_start(sequence: str, subtype: str, protein: str | None = None) -> int | None:
     """Return the signal peptide length implied by ``sequence``, or ``None``.
 
     The mature HA ectodomain begins with a subtype-specific motif. Finding that
@@ -213,6 +195,8 @@ def locate_mature_start(sequence: str, subtype: str) -> int | None:
     length. Similarity rather than exact equality is used because field strains
     differ from the motif by a residue or two.
     """
+    if protein is not None and protein.strip().upper() != _MATURE_START_PROTEIN:
+        return None
     motif = MATURE_STARTS.get(_ha_subtype_token(subtype))
     if not motif or not sequence:
         return None

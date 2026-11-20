@@ -21,9 +21,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..config import NO_SIGNAL_PEPTIDE, locate_mature_start
+from ..config import locate_mature_start
 from ..readers.fasta import FastaRecord, read_fasta
-from ..parsing.subtype import normalize_subtype, subtype_for_protein
+from ..parsing.subtype import first_segment, normalize_subtype, subtype_for_protein
 
 
 @dataclass
@@ -95,11 +95,11 @@ class ReferenceDB:
     def _signal_peptide(self, record: FastaRecord, protein: str, subtype: str) -> int:
         if record.signal_peptide is not None:
             return int(record.signal_peptide)
-        if protein.upper() not in NO_SIGNAL_PEPTIDE:
-            located = locate_mature_start(record.sequence, subtype)
-            if located is not None:
-                return located
-        for key in (f"{protein}:{subtype}", f"{protein}:{subtype[:2]}", protein):
+        located = locate_mature_start(record.sequence, subtype, protein)
+        if located is not None:
+            return located
+        segment = first_segment(subtype)
+        for key in (f"{protein}:{subtype}", f"{protein}:{segment}", protein):
             if key in self.signal_peptide_lengths:
                 return int(self.signal_peptide_lengths[key])
         return 0

@@ -8,22 +8,18 @@ from .mutation import (
 )
 from .strain import clean_strain, strain_key, strain_variants
 from .subtype import (
-    is_influenza_b,
     normalize_subtype,
     subtype_for_protein,
-    subtype_parts,
 )
 
 __all__ = [
     "AMINO_ACIDS",
     "clean_strain",
-    "is_influenza_b",
     "normalize_subtype",
     "parse_mutation",
     "strain_key",
     "strain_variants",
     "subtype_for_protein",
-    "subtype_parts",
     "to_one_letter",
     "to_three_letter",
 ]
