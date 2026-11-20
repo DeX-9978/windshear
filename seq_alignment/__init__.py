@@ -1,11 +1,11 @@
-"""Standalone sequence alignment mapper.
+"""Sequence alignment mapper.
 
 Maps influenza mutation positions as numbered in a source paper onto a global
 reference coordinate system (Met1 = 1, signal peptide included).
 
-This package is intentionally independent of the extraction pipeline: it imports
-nothing from ``app.*`` and communicates only through files and plain data
-structures.
+The package imports nothing from ``app.*``; it is driven by
+``app.pipeline.alignment_stage`` and communicates through plain data structures
+and files.
 """
 
 __version__ = "1.0.0"

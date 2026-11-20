@@ -98,11 +98,10 @@ class MutationMapper:
 
     # ------------------------------------------------------------------
     def _emit(self, event: str, **fields: Any) -> None:
-        """Record a progress event in the log and forward it to the UI.
+        """Record a progress event in the log and forward it to the callback.
 
-        Progress used to go only to the SSE stream, so a finished run left no
-        durable trace of anything between "run started" and "run finished".
-        Logging every event makes the JSONL file a complete trace of the run.
+        Logging every event makes the JSONL file a complete trace of the run,
+        from "run started" to "run finished".
         """
         log.info(event, extra={"extra_fields": {"event": event, **fields}})
         if self.progress is None:

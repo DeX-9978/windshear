@@ -1,7 +1,7 @@
 """Structured JSON-lines logging for the mapper.
 
-Every log record is a single JSON object on one line so the HTML runner can
-stream and filter it without parsing free text.
+Every log record is a single JSON object on one line, so a run's trace can be
+streamed and filtered without parsing free text.
 """
 
 from __future__ import annotations
@@ -9,29 +9,13 @@ from __future__ import annotations
 import json
 import logging
 import sys
-import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
-
-_EMITTERS: list[Callable[[dict[str, Any]], None]] = []
-_LOCK = threading.Lock()
+from typing import Any
 
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def add_emitter(fn: Callable[[dict[str, Any]], None]) -> None:
-    """Register a callback invoked for every log record (used by the web UI)."""
-    with _LOCK:
-        _EMITTERS.append(fn)
-
-
-def remove_emitter(fn: Callable[[dict[str, Any]], None]) -> None:
-    with _LOCK:
-        if fn in _EMITTERS:
-            _EMITTERS.remove(fn)
 
 
 class JsonFormatter(logging.Formatter):
@@ -48,26 +32,6 @@ class JsonFormatter(logging.Formatter):
         if record.exc_info:
             payload["exc"] = self.formatException(record.exc_info)
         return json.dumps(payload, ensure_ascii=False, default=str)
-
-
-class _EmitterHandler(logging.Handler):
-    def emit(self, record: logging.LogRecord) -> None:
-        payload: dict[str, Any] = {
-            "ts": now_iso(),
-            "level": record.levelname,
-            "logger": record.name,
-            "message": record.getMessage(),
-        }
-        extra = getattr(record, "extra_fields", None)
-        if isinstance(extra, dict):
-            payload.update(extra)
-        with _LOCK:
-            emitters = list(_EMITTERS)
-        for fn in emitters:
-            try:
-                fn(payload)
-            except Exception:  # noqa: BLE001 - a broken sink must not kill the run
-                pass
 
 
 class TextRunFormatter(logging.Formatter):
@@ -114,10 +78,6 @@ def configure(log_dir: Path | None = None, level: str = "INFO", run_id: str | No
         stream = logging.StreamHandler(sys.stderr)
         stream.setFormatter(JsonFormatter())
         root.addHandler(stream)
-
-        emitter = _EmitterHandler()
-        emitter.setFormatter(JsonFormatter())
-        root.addHandler(emitter)
         _CONFIGURED = True
 
     if log_dir is not None:

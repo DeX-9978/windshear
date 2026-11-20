@@ -1,7 +1,7 @@
 """Plain data structures shared across the mapper.
 
 Everything here is a dataclass or enum with no behaviour beyond serialisation,
-so the module can be driven from a CLI, a web UI, or a test without any
+so the module can be driven from the pipeline stage or a test without any
 framework in the way.
 """
 

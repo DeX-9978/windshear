@@ -1,7 +1,7 @@
 ﻿"""Configuration for the sequence alignment mapper.
 
 Values come from, in increasing priority: built-in defaults, a ``.env`` file,
-environment variables, and an explicit JSON config file passed on the CLI.
+environment variables, and an explicit JSON config file.
 """
 
 from __future__ import annotations
