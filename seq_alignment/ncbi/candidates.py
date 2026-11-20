@@ -7,9 +7,9 @@ ranked deterministically so the chosen accession is reproducible.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
-from ..config import PROTEIN_PRODUCT_ALIASES, PROTEIN_SEGMENTS
 from .genbank import CdsFeature, GenBankRecord
 
 
@@ -44,23 +44,17 @@ class Candidate:
 
 
 def _product_matches(product: str | None, protein: str) -> bool:
-    if not product:
+    """True when the protein code appears as a whole word in the product name.
+
+    Whole-word matching keeps short codes honest (``PA`` must not match
+    "polymerase"; ``E`` must not match "envelope") for every pathogen.
+    """
+    if not product or not protein:
         return False
-    text = product.lower()
-    aliases = PROTEIN_PRODUCT_ALIASES.get(protein, (protein.lower(),))
-    for alias in aliases:
-        if alias in text:
-            # Guard against "polymerase pb1" matching a PB2 request.
-            if alias in {"pa", "pb1", "pb2", "np", "na", "ha", "m1", "m2", "ns1", "ns2"}:
-                if not _word_boundary_match(text, alias):
-                    continue
-            return True
-    return False
+    return _word_boundary_match(product.lower(), protein.lower())
 
 
 def _word_boundary_match(text: str, token: str) -> bool:
-    import re
-
     return re.search(rf"(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])", text) is not None
 
 
@@ -70,26 +64,28 @@ def _gene_matches(gene: str | None, protein: str) -> bool:
     return gene.strip().upper() == protein.upper()
 
 
-_INFLUENZA_TOKENS = ("influenza",)
+_VIRAL_TOKENS = ("virus", "viridae", "viroid")
 
 
-def is_influenza_record(record: GenBankRecord) -> bool:
-    """True when the record looks like an influenza virus sequence.
+def is_viral_record(record: GenBankRecord) -> bool:
+    """True when the record looks like a viral sequence.
 
     A strain-name search can return host proteins that merely mention the
     strain (``Heterogeneous nuclear ribonucleoprotein`` for ``SC35``), so the
-    organism/definition must be checked before a CDS is considered at all.
+    organism/definition must be checked before a CDS is considered at all. The
+    check is deliberately organism-agnostic: any virus passes, a host organism
+    (``Homo sapiens``) does not.
     """
     haystack = " ".join(
         part for part in (record.organism, record.definition, record.locus) if part
     ).lower()
-    return any(token in haystack for token in _INFLUENZA_TOKENS)
+    return any(token in haystack for token in _VIRAL_TOKENS)
 
 
 def _length_plausible(length: int, expected_length: int | None) -> bool:
     """Reject translations that cannot be the requested protein.
 
-    Influenza proteins are highly conserved in length, so a candidate more than
+    Viral proteins of one gene are usually conserved in length, so a candidate more than
     40% off the reference length is a different protein that happens to share a
     product name.
     """
@@ -109,28 +105,19 @@ def rank_candidates(
 
     * +100 gene matches the protein exactly
     * +80 product matches the protein
-    * +40 segment matches the protein's canonical segment
     * +20 CDS is not partial
     * +10 translation length within 20% of ``expected_length``
-    * +5  translation length is a plausible influenza protein size
+    * +5  translation length is a plausible protein size
 
-    Records that are not influenza sequences, and translations more than 40%
+    Records that are not viral sequences, and translations more than 40%
     off ``expected_length``, are dropped before scoring.
     """
     protein = (protein or "").strip().upper()
-    expected_segment = PROTEIN_SEGMENTS.get(protein)
 
     candidates: list[Candidate] = []
     for record in records:
-        if not is_influenza_record(record):
+        if not is_viral_record(record):
             continue
-        record_segment: int | None = None
-        if record.segment:
-            try:
-                record_segment = int(str(record.segment).strip())
-            except ValueError:
-                record_segment = None
-
         for cds in record.cds_features:
             if not cds.translation:
                 continue
@@ -145,9 +132,6 @@ def rank_candidates(
             if _product_matches(cds.product, protein):
                 candidate.score += 80
                 candidate.reasons.append("product match")
-            if expected_segment is not None and record_segment == expected_segment:
-                candidate.score += 40
-                candidate.reasons.append(f"segment {expected_segment} match")
             if not cds.is_partial:
                 candidate.score += 20
                 candidate.reasons.append("complete CDS")
@@ -187,8 +171,8 @@ def explain_rejections(
     """
     reasons: dict[str, int] = {}
     for record in records:
-        if not is_influenza_record(record):
-            key = "not an influenza record"
+        if not is_viral_record(record):
+            key = "not a viral record"
         elif not record.cds_features:
             key = "no CDS features"
         elif not any(cds.translation for cds in record.cds_features):

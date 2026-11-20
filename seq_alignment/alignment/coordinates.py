@@ -34,6 +34,9 @@ class AlignmentMap:
     ref_positions: list[int | None] = field(default_factory=list)
     query_positions: list[int | None] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # Unrounded ratios; ``metrics`` holds the 4-dp values written to reports.
+    raw_identity: float | None = None
+    raw_coverage: float | None = None
 
     # ------------------------------------------------------------------
     @classmethod
@@ -92,6 +95,8 @@ class AlignmentMap:
             metrics=metrics,
             ref_positions=ref_positions,
             query_positions=query_positions,
+            raw_identity=identity,
+            raw_coverage=coverage,
         )
 
     # ------------------------------------------------------------------
@@ -161,4 +166,8 @@ class AlignmentMap:
         }
 
     def passes(self, min_identity: float, min_coverage: float) -> bool:
-        return self.metrics.identity >= min_identity and self.metrics.coverage >= min_coverage
+        # Compare the unrounded ratios so 4-dp rounding cannot flip a decision
+        # at the threshold boundary.
+        identity = self.metrics.identity if self.raw_identity is None else self.raw_identity
+        coverage = self.metrics.coverage if self.raw_coverage is None else self.raw_coverage
+        return identity >= min_identity and coverage >= min_coverage

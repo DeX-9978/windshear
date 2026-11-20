@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from ..config import PROTEIN_PRODUCT_ALIASES
 from ..log_config import get_logger
 from ..parsing.strain import strain_variants
 from ..parsing.subtype import normalize_subtype, subtype_for_protein
@@ -19,7 +18,7 @@ from .candidates import (
     _length_plausible,
     best_candidate,
     explain_rejections,
-    is_influenza_record,
+    is_viral_record,
     rank_candidates,
 )
 from .client import NcbiClient, NcbiError
@@ -48,17 +47,11 @@ class BackgroundResult:
 
 
 def _protein_terms(protein: str) -> list[str]:
-    """Search terms for a protein, most specific first."""
-    aliases = PROTEIN_PRODUCT_ALIASES.get(protein, (protein.lower(),))
-    terms: list[str] = []
-    for alias in aliases:
-        if alias.isupper() or len(alias) <= 3:
-            continue
-        if alias not in terms:
-            terms.append(alias)
-    if not terms:
-        terms.append(protein)
-    return terms
+    """Search terms for a protein.
+
+    Only the protein code is known without a per-pathogen synonym table.
+    """
+    return [protein]
 
 
 class BackgroundResolver:
@@ -340,9 +333,9 @@ class BackgroundResolver:
                         )
                         continue
                     for record in parse_genbank(text):
-                        if not is_influenza_record(record):
+                        if not is_viral_record(record):
                             log.debug(
-                                "protein record rejected: not influenza",
+                                "protein record rejected: not viral",
                                 extra={
                                     "extra_fields": {
                                         "accession": record.accession_version,

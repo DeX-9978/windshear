@@ -15,45 +15,6 @@ from typing import Any
 MODULE_DIR = Path(__file__).resolve().parent
 BASE_DIR = MODULE_DIR.parent
 
-# Canonical influenza protein -> segment number. Used to rank NCBI CDS
-# candidates and to sanity-check the requested protein.
-PROTEIN_SEGMENTS: dict[str, int] = {
-    "PB2": 1,
-    "PB1": 2,
-    "PB1-F2": 2,
-    "PA": 3,
-    "PA-X": 3,
-    "HA": 4,
-    "NP": 5,
-    "NA": 6,
-    "M1": 7,
-    "M2": 7,
-    "BM2": 7,
-    "NS1": 8,
-    "NS2": 8,
-    "NEP": 8,
-    "NB": 8,
-}
-
-# Protein name fragments as they appear in GenBank /product qualifiers.
-PROTEIN_PRODUCT_ALIASES: dict[str, tuple[str, ...]] = {
-    "PB2": ("polymerase pb2", "pb2", "polymerase basic protein 2"),
-    "PB1": ("polymerase pb1", "pb1", "polymerase basic protein 1"),
-    "PB1-F2": ("pb1-f2", "pb1-f2 protein", "pb1f2"),
-    "PA": ("polymerase pa", "pa protein", "polymerase acidic protein"),
-    "PA-X": ("pa-x", "pa-x protein", "pax"),
-    "HA": ("hemagglutinin", "haemagglutinin", "ha"),
-    "NP": ("nucleoprotein", "nucleocapsid protein", "np"),
-    "NA": ("neuraminidase", "na"),
-    "M1": ("matrix protein 1", "m1", "matrix protein"),
-    "M2": ("matrix protein 2", "m2", "ion channel protein"),
-    "BM2": ("bm2", "bm2 protein"),
-    "NS1": ("non-structural protein 1", "ns1", "ns1 protein"),
-    "NS2": ("non-structural protein 2", "ns2", "nuclear export protein", "nep"),
-    "NEP": ("nuclear export protein", "nep", "non-structural protein 2", "ns2"),
-    "NB": ("nb", "nb protein"),
-}
-
 # Signal peptide sequences per HA subtype. The reference FASTA files carry no
 # signal-peptide annotation, so these are the only source. Only HA carries a
 # cleaved signal peptide among the influenza proteins.

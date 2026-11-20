@@ -2195,3 +2195,83 @@ def test_attach_alignment_log_is_idempotent(tmp_path):
             if h not in before:
                 detach_handler(h)
 
+
+
+# ---------------------------------------------------------------------------
+# seq_alignment: pathogen-agnostic inference
+# ---------------------------------------------------------------------------
+def test_fasta_identifier_is_parsed_for_any_pathogen():
+    from seq_alignment.readers.fasta import parse_fasta_text
+
+    text = (
+        ">E_DENV1_Human_2016_Singapore E|DENV-1/SG/2016|2016-05-01|KY586699|x\nMKT\n"
+        ">S_SARS-CoV-2_Wuhan_2019 S|Wuhan-Hu-1|2019-12-30|NC_045512\nMFV\n"
+        ">seq1|protein=HA|subtype=H3\nMKT\n"
+    )
+    a, b, c = parse_fasta_text(text)
+    assert (a.protein, a.subtype, a.accession) == ("E", "DENV1", "KY586699")
+    assert (b.protein, b.subtype, b.accession) == ("S", "SARS-COV-2", "NC_045512")
+    assert (c.protein, c.subtype) == ("HA", "H3")
+
+
+def test_accession_scan_ignores_non_accession_fields():
+    from seq_alignment.readers.fasta import parse_fasta_text
+
+    text = ">HA_H5N1_x HA|A/chicken/Y/2004|2004-01-01|H5N1|C1|CY123456\nMKT\n"
+    assert parse_fasta_text(text)[0].accession == "CY123456"
+
+
+def test_subtype_normalisation_is_generic():
+    from seq_alignment.parsing.subtype import first_segment, normalize_subtype
+
+    assert normalize_subtype("A(H1N1)pdm09") == "H1N1"
+    assert normalize_subtype("H3N2v") == "H3N2"
+    assert normalize_subtype("DENV-1") == normalize_subtype("DENV1") == "DENV1"
+    assert normalize_subtype("B") == "B"
+    assert first_segment("H10N8") == "H10"
+
+
+def test_viral_filter_and_product_matching_are_pathogen_agnostic():
+    from seq_alignment.ncbi.candidates import _product_matches, rank_candidates
+    from seq_alignment.ncbi.genbank import CdsFeature, GenBankRecord
+
+    def record(organism, gene, product, n):
+        cds = CdsFeature(location="1..9", protein_id="P1", product=product, gene=gene, translation="M" * n)
+        return GenBankRecord(locus="X1", accession="X1", definition=organism, organism=organism, cds_features=[cds])
+
+    assert rank_candidates([record("Dengue virus 1", "E", "envelope protein", 495)], "E", 495)
+    assert not rank_candidates([record("Homo sapiens", "E", "envelope protein", 495)], "E", 495)
+    assert not _product_matches("polymerase", "PA")
+    assert _product_matches("polymerase PA", "PA")
+
+
+def test_signal_peptide_lookup_without_protein_allow_list():
+    from seq_alignment.readers.fasta import FastaRecord
+    from seq_alignment.references.database import ReferenceDB
+
+    table = {"HA": 16, "HA:H10": 15}
+    db = ReferenceDB([], [], table)
+    assert db._signal_peptide(FastaRecord(id="x", sequence="M" * 50), "HA", "H10N8") == 15
+    assert db._signal_peptide(FastaRecord(id="x", sequence="M" * 50), "NA", "H1N1") == 0
+    assert db._signal_peptide(FastaRecord(id="x", sequence="M" * 50), "E", "DENV1") == 0
+    assert db._signal_peptide(FastaRecord(id="x", sequence="M", signal_peptide=7), "E", "DENV1") == 7
+
+
+def test_mutation_rejects_x_as_stop_or_unknown():
+    from seq_alignment.parsing.mutation import parse_mutation
+
+    assert parse_mutation("Q145N").ok
+    assert not parse_mutation("Q145X").ok
+    assert not parse_mutation("X145N").ok
+
+
+def test_alignment_passes_uses_unrounded_ratios():
+    from seq_alignment.alignment.base import AlignmentResult
+    from seq_alignment.alignment.coordinates import AlignmentMap
+
+    ref = "A" * 100000
+    query = "C" * 4 + "A" * 99996
+    amap = AlignmentMap.build(AlignmentResult(ref_id="r", query_id="q", ref_aligned=ref, query_aligned=query,
+                                              ref_sequence=ref, query_sequence=query))
+    assert amap.metrics.identity == 1.0  # rounded for reports
+    assert not amap.passes(0.99998, 0.5)  # but the real ratio is 0.99996

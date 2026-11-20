@@ -79,7 +79,7 @@ def _classify_unsupported(text: str) -> str:
     stripped = text.strip()
     if not stripped:
         return "empty mutation string"
-    if any(marker in stripped for marker in ("*", "fs", "FS", "Ter", "stop", "STOP", "nonsense")):
+    if any(marker in stripped for marker in _STOP_MARKERS):
         return "stop or frameshift notation is not supported"
     if _DEL_TOKEN.search(stripped) or _DEL_RANGE.match(stripped):
         return "deletion notation is not supported"
@@ -113,7 +113,7 @@ def parse_mutation(text: str) -> ParseOutcome:
     if _MULTI_SPLIT.search(raw):
         outcome.reason = "multi-mutation string is not supported"
         return outcome
-    if any(marker in raw for marker in ("*", "fs", "FS", "Ter", "stop", "STOP", "nonsense")):
+    if any(marker in raw for marker in _STOP_MARKERS):
         outcome.reason = "stop or frameshift notation is not supported"
         return outcome
     if _DEL_TOKEN.search(raw) or _DEL_RANGE.match(raw):
