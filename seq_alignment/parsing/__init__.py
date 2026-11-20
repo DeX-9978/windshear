@@ -6,7 +6,7 @@ from .mutation import (
     to_one_letter,
     to_three_letter,
 )
-from .strain import clean_strain, expand_year, strain_key, strain_variants
+from .strain import clean_strain, strain_key, strain_variants
 from .subtype import (
     is_influenza_b,
     normalize_subtype,
@@ -17,7 +17,6 @@ from .subtype import (
 __all__ = [
     "AMINO_ACIDS",
     "clean_strain",
-    "expand_year",
     "is_influenza_b",
     "normalize_subtype",
     "parse_mutation",

@@ -1,4 +1,4 @@
-"""FASTA reading and writing for the curated influenza reference files.
+"""FASTA reading and writing for the curated reference files.
 
 The reference files use a two-part header: an underscore-delimited identifier
 followed by a pipe-delimited description::
@@ -7,10 +7,10 @@ followed by a pipe-delimited description::
     >NP_H5N8_Baikalteal_2014_KoreaDonglim3 NP|A/baikal teal/Korea/Donglim3/2014|2014-01-17|AHL21396||H5N8
 
 The identifier is the reliable part: ``{protein}_{subtype}_{host}_{year}_{strain}``.
-The description has variable arity (6 to 12 fields) and its trailing fields are
-free-form, so protein and subtype are always taken from the identifier. The
-description is scanned positionally for the strain name, collection date and
-accession, and retained verbatim in ``extra["fields"]``.
+The description has variable arity and its trailing fields are free-form, so
+protein and subtype are always taken from the identifier (any pathogen). The
+description is scanned for a collection date and a strictly-formatted accession,
+and retained verbatim in ``extra["fields"]``.
 
 Legacy ``>id|protein=HA|subtype=H3`` headers are still accepted so hand-written
 fixtures keep working.
@@ -23,33 +23,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Iterator
 
-# Protein tokens that appear as the first underscore-delimited identifier field.
-KNOWN_PROTEINS: frozenset[str] = frozenset(
-    {
-        "PB2",
-        "PB1",
-        "PB1-F2",
-        "PA",
-        "PA-X",
-        "HA",
-        "NP",
-        "NA",
-        "M1",
-        "M2",
-        "BM2",
-        "NS1",
-        "NS2",
-        "NEP",
-        "NB",
-    }
-)
-
 KNOWN_KEYS = {"id", "protein", "subtype", "signal_peptide", "desc", "description", "segment", "strain"}
 
-_STRAIN_RE = re.compile(r"^[ABC]\s*/\s*\S", re.IGNORECASE)
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_SUBTYPE_FULL_RE = re.compile(r"^(?:[ABC]\s*/\s*)?(?:H\d+N\d+|[ABC])$", re.IGNORECASE)
-_ACCESSION_RE = re.compile(r"^(?:cds:)?[A-Z]{1,3}_?[A-Z0-9_]*\d+(?:\.\d+)?$", re.IGNORECASE)
+# Strict sequence accessions: GISAID EPI<digits>,
+# RefSeq (NC_/NM_/NP_...), GenBank nucleotide (1-2 letters + 5-6 digits) and
+# protein (3 letters + 5-7 digits), classic UniProt (e.g. Q9WFX3), each with an optional ``.version``.
+_ISOLATE_RE = re.compile(r"^EPI_ISL_\d+$", re.IGNORECASE)
+_ACCESSION_RE = re.compile(
+    r"^(?:cds:)?(?:EPI\d+|[A-Z]{2}_\d{6,}|[A-Z]{1,2}\d{5,6}|[A-Z]{3}\d{5,7}|[OPQ]\d[A-Z0-9]{3}\d)(?:\.\d+)?$",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -103,43 +87,36 @@ def _split_header(header: str) -> tuple[str, str]:
 
 
 def _parse_identifier(identifier: str) -> tuple[str | None, str | None, list[str]]:
-    """Extract ``(protein, subtype, remaining identifier parts)``."""
+    """Extract ``(protein, subtype, remaining identifier parts)``.
+
+    The identifier is ``{protein}_{subtype}_...``; any identifier with at least
+    two underscore-delimited tokens is accepted, whatever the pathogen. A single
+    token (``seq1``) falls through to the legacy ``key=value`` parser.
+    """
     parts = [p for p in identifier.split("_") if p]
-    if not parts:
-        return None, None, []
-    protein = parts[0].upper()
-    if protein not in KNOWN_PROTEINS:
+    if len(parts) < 2:
         return None, None, parts
-    subtype = parts[1].upper() if len(parts) > 1 else None
-    return protein, subtype, parts[2:]
+    return parts[0].upper(), parts[1].upper(), parts[2:]
 
 
 def _scan_description(fields: list[str]) -> dict[str, str | None]:
-    """Positionally scan description fields for strain, date, accession, subtype."""
-    strain = None
+    """Scan every description field for a collection date and an accession."""
     date = None
     accession = None
-    subtype_full = None
-
-    for index, raw in enumerate(fields):
+    isolate = None
+    for raw in fields:
         value = raw.strip()
         if not value:
             continue
-        if strain is None and _STRAIN_RE.match(value):
-            strain = value
-        elif date is None and _DATE_RE.match(value):
+        if date is None and _DATE_RE.match(value):
             date = value
-        elif subtype_full is None and _SUBTYPE_FULL_RE.match(value):
-            subtype_full = value
-        elif accession is None and index == 3 and _ACCESSION_RE.match(value):
+        elif accession is None and _ACCESSION_RE.match(value):
             accession = value
-
-    if accession is None and len(fields) > 3:
-        candidate = fields[3].strip()
-        if candidate:
-            accession = candidate
-
-    return {"strain": strain, "date": date, "accession": accession, "subtype_full": subtype_full}
+        elif isolate is None and _ISOLATE_RE.match(value):
+            isolate = value
+    # A sequence accession beats a GISAID isolate id when both are present.
+    accession = accession or isolate
+    return {"date": date, "accession": accession}
 
 
 def parse_header(header: str) -> tuple[str, dict[str, object], list[str]]:
@@ -157,7 +134,6 @@ def parse_header(header: str) -> tuple[str, dict[str, object], list[str]]:
         metadata: dict[str, object] = {
             "protein": protein,
             "subtype": subtype,
-            "strain": scanned["strain"],
             "accession": scanned["accession"],
             "collection_date": scanned["date"],
             "description": description or None,

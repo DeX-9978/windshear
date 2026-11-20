@@ -334,24 +334,6 @@ class MapperConfig:
                 setattr(self, key, value)
 
     # ------------------------------------------------------------------
-    def signal_peptide_length(self, protein: str, subtype: str, sequence: str | None = None) -> int:
-        """Deterministic signal peptide length for a protein/subtype pair.
-
-        When ``sequence`` is given, the mature-start motif is located in it so
-        the length reflects that exact strain rather than a subtype average.
-        """
-        protein = protein.upper()
-        if protein in NO_SIGNAL_PEPTIDE:
-            return 0
-        if sequence:
-            located = locate_mature_start(sequence, subtype)
-            if located is not None:
-                return located
-        for key in (f"{protein}:{subtype}", f"{protein}:{subtype[:2]}", protein):
-            if key in self.signal_peptide_lengths:
-                return int(self.signal_peptide_lengths[key])
-        return 0
-
     def ensure_dirs(self) -> None:
         for path in (self.cache_dir, self.output_dir, self.log_dir):
             path.mkdir(parents=True, exist_ok=True)

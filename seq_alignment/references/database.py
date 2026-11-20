@@ -181,12 +181,3 @@ class ReferenceDB:
             return (exact_subtype, exact_protein, abs(record.length - median), record.id)
 
         return sorted(hits, key=sort_key)[0]
-
-    # ------------------------------------------------------------------
-    def describe(self) -> dict[str, object]:
-        """Summary of loaded references, for the run summary."""
-        return {
-            "global_count": len(self.global_records),
-            "subtype_count": len(self.subtype_records),
-            "global": [r.to_dict() for r in self.global_records],
-        }
