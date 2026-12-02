@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1792,21 +1793,77 @@ def test_select_fallback_matches_residue_at_position():
             _fasta_record("M2_H5N8", seq_v, protein="M2", subtype="H5N8"),
         ],
     )
-    chosen = db.select_fallback("M2", "H5N1", 27, "A")
+    chosen = db.select_fallback("M2", "H5N1", 27, "A", 0)
     assert chosen is not None
     assert chosen.id == "M2_H5N1"
     # The H5N8 record is excluded by subtype, so no candidate has V at 27.
-    assert db.select_fallback("M2", "H5N1", 27, "V") is None
+    assert db.select_fallback("M2", "H5N1", 27, "V", 0) is None
 
 
-def _mapper_context(global_seq, backgrounds, alignments, numbering):
+def test_select_fallback_applies_the_offset():
+    """The panel holds full translations, so the offset must shift the lookup.
+
+    Regression: ``select_fallback`` read the paper's raw position, which misses
+    every mutation from a paper numbering the mature protein.
+    """
+    from seq_alignment.references.database import ReferenceDB
+
+    # Residue A sits at panel position 27, i.e. paper position 10 under a
+    # mature-numbering offset of +17.
+    seq = "S" * 26 + "A" + "S" * 3
+    db = ReferenceDB([], [_fasta_record("M2_H5N1", seq, protein="M2", subtype="H5N1")])
+
+    assert db.select_fallback("M2", "H5N1", 10, "A", 0) is None
+    chosen = db.select_fallback("M2", "H5N1", 10, "A", 17)
+    assert chosen is not None
+    assert chosen.id == "M2_H5N1"
+    # A negative offset must not wrap round to the end of the sequence.
+    assert db.select_fallback("M2", "H5N1", 1, "S", -5) is None
+
+
+def test_panel_has_residue_probes_the_whole_panel():
+    from seq_alignment.references.database import ReferenceDB
+
+    db = ReferenceDB(
+        [],
+        [
+            _fasta_record("M2_H5N1", "S" * 26 + "A" + "S" * 3, protein="M2", subtype="H5N1"),
+            _fasta_record("M2_H5N1b", "S" * 26 + "V" + "S" * 3, protein="M2", subtype="H5N1"),
+        ],
+    )
+    assert db.panel_has_residue("M2", "H5N1", 27, "A") is True
+    assert db.panel_has_residue("M2", "H5N1", 27, "V") is True
+    assert db.panel_has_residue("M2", "H5N1", 27, "W") is False
+    assert db.panel_has_residue("M2", "H5N1", 0, "S") is False
+
+
+def _mapper_context(
+    global_seq, backgrounds, alignments, numbering, panel=None, panel_strains=()
+):
+    """Build a GroupContext by hand.
+
+    ``panels`` is keyed by background strain, so the helper registers the same
+    panel decision for every strain the test uses, plus ``""`` for records
+    without one.
+    """
     from seq_alignment.mapper import GroupContext
+    from seq_alignment.models import PanelNumbering
     from seq_alignment.references.database import ReferenceMatch
 
     reference = ReferenceMatch(
         record=_fasta_record("M2_global_H1N1", global_seq, protein="M2", subtype="H1N1"),
         signal_peptide=0,
     )
+    if panel is None:
+        # M2 has no signal peptide, so the panel is searched at offset 0.
+        panel = PanelNumbering(
+            offset=0,
+            scheme="sequential",
+            source="test",
+            outcome="resolved",
+            evidence="offset 0 for a protein without a signal peptide",
+        )
+    strains = {"", *backgrounds, *panel_strains}
     return GroupContext(
         paper_id="pubmed:1",
         protein="M2",
@@ -1816,6 +1873,7 @@ def _mapper_context(global_seq, backgrounds, alignments, numbering):
         alignments=alignments,
         accessions={strain: f"acc:{i}" for i, strain in enumerate(backgrounds)},
         numbering=numbering,
+        panels={s: replace(panel, strain=s) for s in strains},
     )
 
 
@@ -1908,7 +1966,7 @@ def test_mapper_panel_miss_keeps_original_mismatch_status():
 
     result = _run_map(mapper, record, context)
     assert result.status == "numbering_unresolved"
-    assert "background has V" in (result.error or "")
+    assert "article sequence has V" in (result.error or "")
     assert any("fallback" in w for w in result.warnings)
 
 
@@ -1963,7 +2021,9 @@ def test_mapper_no_background_uses_panel():
     numbering = NumberingResult(
         scheme="sequential", offset=0, confidence="high", evidence="ok", outcome="resolved"
     )
-    context = _mapper_context(global_seq, {}, {}, numbering)
+    context = _mapper_context(
+        global_seq, {}, {}, numbering, panel_strains=["A/Unknown/Strain/2000"]
+    )
     mapper = MutationMapper(MapperConfig(), references, None, aligner)
     record = ExtractedRecord(
         record_id="pubmed:1#0",
@@ -2002,7 +2062,7 @@ def test_mapper_no_background_panel_miss_returns_result():
     )
     context = _mapper_context(global_seq, {}, {}, numbering)
     context.failure_status = "strain_not_found"
-    context.failure_reason = "no usable background sequence for strains ['SC35']"
+    context.failure_reason = "no usable article sequence for strains ['SC35']"
     mapper = MutationMapper(MapperConfig(), references, None, aligner)
     record = ExtractedRecord(
         record_id="pubmed:1#0",
@@ -2016,8 +2076,425 @@ def test_mapper_no_background_panel_miss_returns_result():
     result = _run_map(mapper, record, context)
     assert result is not None
     assert result.status == "strain_not_found"
-    assert result.error == "no usable background sequence for strains ['SC35']"
+    assert result.error == "no usable article sequence for strains ['SC35']"
     assert any("fallback" in w for w in result.warnings)
+
+
+def test_strain_variants_normalise_the_trailing_year():
+    """Papers abbreviate the year; the sequence databases usually spell it out.
+
+    Regression: with only the as-written name, a two-digit year found nothing
+    and the resolver fell through to the bare location token, which matched an
+    unrelated virus (an H3 record accepted for an H2N2 request). The bare
+    token is no longer generated at all - only same-isolate respellings.
+    """
+    from seq_alignment.parsing.strain import strain_variants
+
+    # Two-digit -> four-digit, and nothing looser after it.
+    assert strain_variants("A/Netherlands/178/95") == [
+        "A/Netherlands/178/95",
+        "A/Netherlands/178/1995",
+    ]
+    # Four-digit -> two-digit: some isolates are only deposited that way.
+    assert strain_variants("A/Puerto Rico/8/1934") == [
+        "A/Puerto Rico/8/1934",
+        "A/Puerto Rico/8/34",
+    ]
+    # A parenthetical subtype is still stripped first.
+    assert strain_variants("A/Texas/36/91 (H1N1)") == [
+        "A/Texas/36/91",
+        "A/Texas/36/1991",
+    ]
+
+
+def test_strain_variants_century_pivot():
+    """Years at or above the pivot are 1900s; below it both are offered."""
+    from seq_alignment.parsing.strain import strain_variants
+
+    # 58 can only be 1958 - influenza sequencing starts in the 1930s.
+    assert strain_variants("A/Albany/6/58")[1:2] == ["A/Albany/6/1958"]
+    # 18 is genuinely ambiguous (1918 or 2018), so both, modern first.
+    assert strain_variants("A/Brevig Mission/1/18")[1:3] == [
+        "A/Brevig Mission/1/2018",
+        "A/Brevig Mission/1/1918",
+    ]
+
+
+def test_strain_variants_leaves_non_strain_names_alone():
+    from seq_alignment.parsing.strain import strain_variants
+
+    assert strain_variants("SC35") == ["SC35"]
+    assert strain_variants("rHeN11") == ["rHeN11"]
+    assert strain_variants("") == []
+    # Two parts only: no year token to rewrite, and no bare location token.
+    assert strain_variants("A/Albany") == ["A/Albany"]
+
+
+def test_variant_kind_separates_a_respelling_from_a_looser_match():
+    """A year respelling is the same isolate and must not warn like a loose one."""
+    from seq_alignment.parsing.strain import variant_kind
+
+    assert variant_kind("A/Netherlands/178/95", "A/Netherlands/178/95") == "exact"
+    assert variant_kind("A/Netherlands/178/95", "A/Netherlands/178/1995") == "year"
+    assert variant_kind("A/Albany/6/58", "A/Albany/6/1958") == "year"
+    # A different isolate number is not a respelling.
+    assert variant_kind("A/Netherlands/178/95", "A/Netherlands/179/1995") == "loose"
+
+
+def _numbering_observations(specs):
+    """Observations from 'id:REF POS MUT' specs against one background string."""
+    from seq_alignment.models import ParsedMutation
+    from seq_alignment.numbering import Observation
+
+    out = []
+    for rid, ref, pos, mut in specs:
+        out.append(
+            Observation(
+                record_id=rid,
+                mutation=ParsedMutation(ref, pos, mut, f"{ref}{pos}{mut}"),
+            )
+        )
+    return out
+
+
+def test_confidence_requires_the_offset_to_explain_the_group():
+    """A decisive vote that explains little of the group is not high confidence.
+
+    Regression: a group whose background resolved to the wrong isolate scored
+    "6 of 8 decidable" and was labelled HIGH while only 7 of 32 mutations
+    matched, and that offset was then trusted downstream.
+    """
+    from seq_alignment.numbering import infer_numbering
+
+    # Background: A at 10 only. Three mutations are uniquely explained at
+    # offset 0; seventeen more match nothing at any offset.
+    background = "M" * 9 + "A" + "M" * 90
+    specs = [("r0", "A", 10, "V"), ("r1", "A", 10, "T"), ("r2", "A", 10, "G")]
+    specs += [(f"x{i}", "W", 30 + i, "Y") for i in range(17)]
+
+    result = infer_numbering(_numbering_observations(specs), background, 0)
+
+    assert result.outcome == "resolved"
+    assert result.offset == 0
+    assert result.explained == 3
+    assert result.scorable == 20
+    # Unanimous among decidable mutations, but 3 of 20 overall -> not high.
+    assert result.confidence == "low"
+    assert any("may be the wrong isolate" in w for w in result.warnings)
+
+
+def test_confidence_is_high_when_the_offset_explains_the_whole_group():
+    from seq_alignment.numbering import infer_numbering
+
+    background = "M" * 9 + "ACDEF" + "M" * 90
+    specs = [
+        ("r0", "A", 10, "V"),
+        ("r1", "C", 11, "V"),
+        ("r2", "D", 12, "V"),
+        ("r3", "E", 13, "V"),
+    ]
+
+    result = infer_numbering(_numbering_observations(specs), background, 0)
+
+    assert result.offset == 0
+    assert result.explained == result.scorable == 4
+    assert result.confidence == "high"
+
+
+def _panel_observation(record_id, ref_aa, position, mutant_aa="X"):
+    from seq_alignment.models import ParsedMutation
+    from seq_alignment.numbering import Observation
+
+    return Observation(
+        record_id=record_id,
+        mutation=ParsedMutation(
+            ref_aa=ref_aa,
+            position=position,
+            mutant_aa=mutant_aa,
+            original=f"{ref_aa}{position}{mutant_aa}",
+        ),
+    )
+
+
+def test_infer_panel_offset_votes_for_the_mature_offset():
+    """A group whose positions only match at +16 resolves to +16."""
+    from seq_alignment.numbering import generate_hypotheses, infer_panel_offset
+
+    # Panel carries D at 161, K at 172 and S at 175 -> paper positions 145/156/159
+    # under mature numbering with a 16-residue signal peptide.
+    panel = {161: "D", 172: "K", 175: "S"}
+    hypotheses = generate_hypotheses(16)
+    observations = [
+        _panel_observation("r0", "D", 145),
+        _panel_observation("r1", "K", 156),
+        _panel_observation("r2", "S", 159),
+    ]
+
+    result = infer_panel_offset(
+        observations, hypotheses, lambda position, ref_aa: panel.get(position) == ref_aa
+    )
+    assert result.outcome == "resolved"
+    assert result.offset == 16
+    assert result.scheme == "mature"
+    assert result.support == {16: 3}
+
+
+def test_infer_panel_offset_reports_a_tie_as_ambiguous():
+    """Two offsets with equal support must not be broken arbitrarily."""
+    from seq_alignment.numbering import generate_hypotheses, infer_panel_offset
+
+    # r0 is explained only by +0, r1 only by +16: one vote each.
+    panel = {10: "A", 36: "C"}
+    hypotheses = generate_hypotheses(16)
+    observations = [
+        _panel_observation("r0", "A", 10),
+        _panel_observation("r1", "C", 20),
+    ]
+
+    result = infer_panel_offset(
+        observations, hypotheses, lambda position, ref_aa: panel.get(position) == ref_aa
+    )
+    assert result.outcome == "ambiguous"
+    assert result.offset is None
+    assert "equally supported" in result.evidence
+
+
+def test_infer_panel_offset_unresolved_when_nothing_is_unique():
+    """A mutation matched by several offsets casts no vote."""
+    from seq_alignment.numbering import generate_hypotheses, infer_panel_offset
+
+    # Position 10 matches at +0 and position 26 at +16, both for the same record.
+    panel = {10: "A", 26: "A"}
+    hypotheses = generate_hypotheses(16)
+    observations = [_panel_observation("r0", "A", 10)]
+
+    result = infer_panel_offset(
+        observations, hypotheses, lambda position, ref_aa: panel.get(position) == ref_aa
+    )
+    assert result.outcome == "unresolved"
+    assert result.offset is None
+
+
+def _panel_parsed(records):
+    """(record, mutation) pairs for _resolve_panel_offsets, from 'id:MUT@strain'."""
+    import re
+
+    from seq_alignment.models import ExtractedRecord, ParsedMutation
+
+    out = []
+    for spec in records:
+        rid, _, rest = spec.partition(":")
+        mut, _, strain = rest.partition("@")
+        m = re.match(r"([A-Z])(\d+)([A-Z])$", mut)
+        out.append(
+            (
+                ExtractedRecord(
+                    record_id=rid,
+                    paper_id="pubmed:1",
+                    mutation=mut,
+                    protein="HA",
+                    subtype="H9N2",
+                    neutral_strain=strain,
+                ),
+                ParsedMutation(m.group(1), int(m.group(2)), m.group(3), mut),
+            )
+        )
+    return out
+
+
+def test_panel_offset_is_carried_over_when_the_article_offset_explains_the_strain():
+    """A well-supported article offset wins; the panel does not re-derive one."""
+    from seq_alignment.config import MapperConfig
+    from seq_alignment.mapper import MutationMapper
+    from seq_alignment.models import NumberingResult
+    from seq_alignment.references.database import ReferenceDB
+
+    mapper = MutationMapper(
+        MapperConfig(), ReferenceDB([], []), None, _IdentityAligner()
+    )
+    parsed = _panel_parsed(["r0:A10V@S1", "r1:C20D@S1"])
+    numbering = NumberingResult(
+        scheme="mature",
+        offset=18,
+        confidence="high",
+        evidence="ok",
+        outcome="resolved",
+        # Both scorable mutations are explained by +18.
+        record_offsets={"r0": [18], "r1": [18]},
+    )
+
+    panels = mapper._resolve_panel_offsets("HA", "H9N2", parsed, 18, None, numbering)
+    assert set(panels) == {"S1"}
+    assert panels["S1"].offset == 18
+    assert panels["S1"].source == "article numbering"
+    assert panels["S1"].strain == "S1"
+
+
+def test_weakly_supported_article_offset_is_not_carried_over():
+    """An offset explaining a minority of its own strain yields to the panel.
+
+    Regression: a group whose background resolved to the wrong isolate produced
+    a "resolved, high confidence" offset explaining 7 of 32 mutations, and
+    carrying it into the panel broke every record in the group.
+    """
+    from seq_alignment.config import MapperConfig
+    from seq_alignment.mapper import MutationMapper
+    from seq_alignment.models import NumberingResult
+    from seq_alignment.references.database import ReferenceDB
+
+    # Panel carries A at 10 and C at 20, i.e. the paper's positions at offset 0.
+    seq = list("M" * 60)
+    seq[9] = "A"
+    seq[19] = "C"
+    references = ReferenceDB(
+        [], [_fasta_record("HA_H9N2", "".join(seq), protein="HA", subtype="H9N2")]
+    )
+    mapper = MutationMapper(MapperConfig(), references, None, _IdentityAligner())
+    parsed = _panel_parsed(["r0:A10V@S1", "r1:C20D@S1", "r2:E30K@S1", "r3:F40L@S1"])
+    numbering = NumberingResult(
+        scheme="mature",
+        offset=1,
+        confidence="high",
+        evidence="ok",
+        outcome="resolved",
+        # Only 1 of 4 scorable mutations is explained by +1.
+        record_offsets={"r0": [], "r1": [], "r2": [1], "r3": []},
+    )
+
+    panels = mapper._resolve_panel_offsets("HA", "H9N2", parsed, 0, None, numbering)
+    panel = panels["S1"]
+    assert panel.source == "subtype panel vote"
+    assert panel.offset == 0
+    assert "explains only 1 of 4" in panel.evidence
+
+
+def test_panel_offsets_are_resolved_per_background_strain():
+    """Each strain votes on its own mutations, not the group's."""
+    from seq_alignment.config import MapperConfig
+    from seq_alignment.mapper import MutationMapper
+    from seq_alignment.references.database import ReferenceDB
+
+    # A at 10 (paper 10, offset 0) and C at 38 (paper 20, offset +18).
+    seq = list("M" * 60)
+    seq[9] = "A"
+    seq[37] = "C"
+    references = ReferenceDB(
+        [], [_fasta_record("HA_H9N2", "".join(seq), protein="HA", subtype="H9N2")]
+    )
+    mapper = MutationMapper(MapperConfig(), references, None, _IdentityAligner())
+    parsed = _panel_parsed(["r0:A10V@S1", "r1:C20D@S2"])
+
+    panels = mapper._resolve_panel_offsets("HA", "H9N2", parsed, 18, None, None)
+    assert set(panels) == {"S1", "S2"}
+    assert panels["S1"].offset == 0
+    assert panels["S2"].offset == 18
+
+
+def test_mapper_fallback_reads_the_panel_at_the_offset_position():
+    """End to end: a mature-numbered HA mutation resolves through the panel.
+
+    Regression: the fallback searched the panel at the paper's raw position, so
+    every mature-numbered HA and NA mutation missed. The panel sequences carry
+    the signal peptide, so the offset has to be applied.
+    """
+    from seq_alignment.config import MapperConfig
+    from seq_alignment.mapper import MutationMapper
+    from seq_alignment.models import ExtractedRecord
+    from seq_alignment.references.database import ReferenceDB
+
+    # Panel sequence carries N at 161 and K at 172; the paper numbers from the
+    # mature protein (H3 signal peptide, 16 residues) so it says 145 and 156.
+    panel_seq = list("M" * 200)
+    panel_seq[160] = "N"
+    panel_seq[171] = "K"
+    panel_seq = "".join(panel_seq)
+
+    config = MapperConfig()
+    references = ReferenceDB(
+        [_fasta_record("HA_global_H1N1", panel_seq, protein="HA", subtype="H1N1")],
+        [_fasta_record("HA_H3N2", panel_seq, protein="HA", subtype="H3N2")],
+        # Without this the H3 signal peptide resolves to 0 and +16 is never a
+        # candidate offset at all.
+        config.signal_peptide_lengths,
+    )
+    mapper = MutationMapper(config, references, _MissingResolver(), _IdentityAligner())
+    records = [
+        ExtractedRecord(
+            record_id="pubmed:1#0",
+            paper_id="pubmed:1",
+            mutation="N145K",
+            protein="HA",
+            subtype="H3N2",
+            neutral_strain="",
+            record_index=0,
+        ),
+        ExtractedRecord(
+            record_id="pubmed:1#1",
+            paper_id="pubmed:1",
+            mutation="K156E",
+            protein="HA",
+            subtype="H3N2",
+            neutral_strain="",
+            record_index=1,
+        ),
+    ]
+
+    results, _ = mapper.run(records, "test")
+
+    assert [r.status for r in results] == ["resolved_fallback", "resolved_fallback"]
+    # The coordinate comes from the panel position, not the paper position.
+    assert [r.background_position for r in results] == [161, 172]
+    assert [r.global_position for r in results] == [161, 172]
+    assert all(r.confidence == "low" for r in results)
+    assert any("offset +16" in w for w in results[0].warnings)
+    panel_block = results[0].inferred_numbering["panel"]
+    assert panel_block["offset"] == 16
+    assert panel_block["source"] == "subtype panel vote"
+
+
+def test_mapper_fallback_refused_when_the_panel_offset_is_ambiguous():
+    """An unresolvable panel offset fails honestly rather than guessing.
+
+    Picking one of several coincidental offsets would emit a confident wrong
+    global coordinate, which is worse than reporting the failure.
+    """
+    from seq_alignment.config import MapperConfig
+    from seq_alignment.mapper import MutationMapper
+    from seq_alignment.models import ExtractedRecord, PanelNumbering
+    from seq_alignment.references.database import ReferenceDB
+
+    global_seq = "M" * 26 + "A" + "M" * 70
+    references = ReferenceDB(
+        [_fasta_record("M2_global_H1N1", global_seq, protein="M2", subtype="H1N1")],
+        [_fasta_record("M2_H5N1", global_seq, protein="M2", subtype="H5N1")],
+    )
+    ambiguous = PanelNumbering(
+        offset=None,
+        scheme=None,
+        source="subtype panel vote",
+        outcome="ambiguous",
+        evidence="2 offsets are equally supported against the subtype panel",
+    )
+    context = _mapper_context(global_seq, {}, {}, None, panel=ambiguous)
+    context.failure_status = "strain_not_found"
+    context.failure_reason = "no usable article sequence for strains ['<none>']"
+    mapper = MutationMapper(MapperConfig(), references, None, _IdentityAligner())
+    record = ExtractedRecord(
+        record_id="pubmed:1#0",
+        paper_id="pubmed:1",
+        mutation="A27V",
+        protein="M2",
+        subtype="H5N1",
+        neutral_strain="",
+    )
+
+    result = _run_map(mapper, record, context)
+
+    # The panel would have matched at offset 0, but the group cannot establish
+    # that offset, so no coordinate is reported.
+    assert result.status == "strain_not_found"
+    assert result.global_position is None
+    assert any("fallback not attempted" in w for w in result.warnings)
 
 
 def test_mapper_run_survives_panel_miss():
@@ -2087,10 +2564,10 @@ def test_mapper_ambiguous_numbering_reports_both_hypotheses():
         scheme=None,
         offset=None,
         confidence="low",
-        evidence="2 hypotheses tie at 1: sequential(+0) 1/1, plus1(+1) 1/1",
+        evidence="2 hypotheses tie at 1: sequential(+0) 1/1, hint(+1) 1/1",
         outcome="ambiguous",
         support={0: 1, 1: 1},
-        offset_schemes={0: "sequential", 1: "plus1"},
+        offset_schemes={0: "sequential", 1: "hint"},
     )
     context = _mapper_context(
         global_seq,
@@ -2275,3 +2752,70 @@ def test_alignment_passes_uses_unrounded_ratios():
                                               ref_sequence=ref, query_sequence=query))
     assert amap.metrics.identity == 1.0  # rounded for reports
     assert not amap.passes(0.99998, 0.5)  # but the real ratio is 0.99996
+
+
+def test_product_matching_uses_acronyms_for_descriptive_products():
+    from seq_alignment.ncbi.candidates import _product_matches
+
+    assert _product_matches("matrix protein 2", "M2")
+    assert not _product_matches("matrix protein 1", "M2")
+    assert _product_matches("polymerase basic protein 2", "PB2")
+    assert not _product_matches("polymerase basic protein 1", "PB2")
+    assert _product_matches("non-structural protein 1", "NS1")
+    assert _product_matches("envelope protein", "E")
+
+
+def test_resolver_tries_exact_strain_fully_before_year_variants():
+    from seq_alignment.ncbi.genbank import CdsFeature, GenBankRecord
+    from seq_alignment.ncbi import resolver as resolver_module
+
+    def rec(acc, n):
+        cds = CdsFeature(location="1..9", protein_id=acc + "_p", product="matrix protein 2", gene="M", translation="M" * n)
+        return GenBankRecord(locus=acc, accession=acc, version=acc + ".1", definition="Influenza A virus",
+                             organism="Influenza A virus", cds_features=[cds])
+
+    class FakeClient:
+        def __init__(self):
+            self.searches = []
+
+        def esearch(self, db, query, retmax=5):
+            self.searches.append((db, query))
+            if '"A/Duck/X/1/2003"' in query:
+                return ["exact"]
+            if '"A/Duck/X/1/03"' in query:
+                return ["year"]
+            return []
+
+        def efetch_genbank(self, db, acc):
+            return acc
+
+    monkey_records = {"exact": rec("EXACT", 74), "year": rec("YEAR", 97)}
+    original = resolver_module.parse_genbank
+    resolver_module.parse_genbank = lambda text: [monkey_records[text]]
+    try:
+        client = FakeClient()
+        result = resolver_module.BackgroundResolver(client, {"M2": 97}).resolve("A/Duck/X/1/2003", "M2", "H5N1")
+    finally:
+        resolver_module.parse_genbank = original
+
+    assert result.nucleotide_accession.startswith("EXACT")
+    # The year respelling is only tried if the exact strain yields nothing.
+    assert not any('"A/Duck/X/1/03"' in q for _, q in client.searches)
+    assert not any("fallback_strain_variant" in w for w in result.warnings)
+
+
+def test_coverage_counts_only_reference_residues_the_query_covers():
+    """A query that spans half the reference must not report full coverage."""
+    from seq_alignment.alignment.base import AlignmentResult
+    from seq_alignment.alignment.coordinates import AlignmentMap
+
+    ref = "MKTIIALSYI"
+    full = AlignmentMap.build(AlignmentResult(
+        ref_id="r", query_id="q", ref_aligned=ref, query_aligned=ref,
+        ref_sequence=ref, query_sequence=ref))
+    half = AlignmentMap.build(AlignmentResult(
+        ref_id="r", query_id="q", ref_aligned=ref, query_aligned="-----ALSYI",
+        ref_sequence=ref, query_sequence="ALSYI"))
+    assert full.metrics.coverage == 1.0
+    assert half.metrics.coverage == 0.5
+    assert half.metrics.identity == 1.0
