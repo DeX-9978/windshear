@@ -55,6 +55,10 @@ class AlignmentMap:
         comparable = 0
         ref_residues = 0
         query_residues = 0
+        # Reference residues that have a query residue in the same column. Every
+        # reference residue sits in some column, so counting all of them would
+        # make coverage always 1.0 whatever the query looks like.
+        covered = 0
 
         for ref_char, query_char in zip(ref_aligned, query_aligned):
             ref_gap = _is_gap(ref_char)
@@ -76,11 +80,12 @@ class AlignmentMap:
 
             if not ref_gap and not query_gap:
                 comparable += 1
+                covered += 1
                 if ref_char.upper() == query_char.upper():
                     matches += 1
 
         identity = (matches / comparable) if comparable else 0.0
-        coverage = (ref_residues / len(alignment.ref_sequence)) if alignment.ref_sequence else 0.0
+        coverage = (covered / len(alignment.ref_sequence)) if alignment.ref_sequence else 0.0
 
         metrics = AlignmentMetrics(
             identity=round(identity, 4),
