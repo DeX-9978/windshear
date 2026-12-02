@@ -33,11 +33,17 @@ from .models import (
     ExtractedRecord,
     MappingResult,
     NumberingResult,
+    PanelNumbering,
     RunSummary,
     Status,
 )
 from .ncbi import BackgroundResolver, NcbiClient
-from .numbering import Observation, infer_numbering
+from .numbering import (
+    Observation,
+    generate_hypotheses,
+    infer_numbering,
+    infer_panel_offset,
+)
 from .parsing.mutation import parse_mutation, to_three_letter
 from .parsing.subtype import normalize_subtype, subtype_for_protein
 from .references import ReferenceDB, ReferenceMatch
@@ -45,6 +51,12 @@ from .references import ReferenceDB, ReferenceMatch
 log = get_logger("mapper")
 
 ProgressCallback = Callable[[dict[str, Any]], None]
+
+# An article-derived offset is only preferred over the panel's own vote when it
+# reproduces at least this share of the scorable mutations for the strain it was
+# derived from. Below it, the offset is more likely an artefact of a
+# mis-resolved background than the paper's actual numbering convention.
+_PANEL_CARRYOVER_MIN_SHARE = 0.5
 
 
 @dataclass
@@ -59,6 +71,12 @@ class GroupContext:
     background_accession: str | None = None
     alignment_map: AlignmentMap | None = None
     numbering: NumberingResult | None = None
+    # Offset the subtype panel is searched with, one per background strain
+    # (``""`` for records with no strain). Resolved per strain rather than per
+    # mutation so the fallback cannot pick a coincidental offset for one
+    # mutation, and per strain rather than per group because an offset
+    # established for one strain is not evidence about another.
+    panels: dict[str, PanelNumbering] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
     failure_status: str | None = None
     failure_reason: str | None = None
@@ -66,6 +84,10 @@ class GroupContext:
     backgrounds: dict[str, str] = field(default_factory=dict)
     alignments: dict[str, AlignmentMap] = field(default_factory=dict)
     accessions: dict[str, str] = field(default_factory=dict)
+
+    def panel_for(self, strain: str | None) -> PanelNumbering | None:
+        """The panel offset resolved for one record's background strain."""
+        return self.panels.get((strain or "").strip())
 
     def add_warnings(self, warnings: list[str]) -> None:
         """Merge warnings, keeping first-seen order and dropping duplicates.
@@ -148,6 +170,10 @@ class MutationMapper:
                 status=context.failure_status or "ok",
                 numbering=context.numbering.scheme if context.numbering else None,
                 offset=context.numbering.offset if context.numbering else None,
+                panel_offsets={
+                    strain or "<none>": p.offset for strain, p in context.panels.items()
+                },
+                panel_offset_sources=sorted({p.source for p in context.panels.values()}),
                 strains=sorted(context.backgrounds),
                 accessions=sorted(a for a in context.accessions.values() if a),
                 reason=context.failure_reason,
@@ -312,39 +338,47 @@ class MutationMapper:
                 continue
             alignment_maps[strain] = alignment_map
 
-        # Records without a strain, or whose strain failed, fall back to the
-        # first successfully resolved background so numbering can still be
-        # inferred for the group.
+        # A record only ever uses the article sequence of its own strain (the
+        # group is already one protein and subtype). A record with no strain, or
+        # whose strain could not be resolved, has no sequence: it is left out of
+        # numbering inference and goes to the subtype-panel fallback.
         default_strain = next(iter(background_sequences), None)
         default_map = alignment_maps.get(default_strain) if default_strain else None
 
         for record, mutation in parsed:
             strain = (record.neutral_strain or "").strip()
-            sequence = background_sequences.get(strain) or (
-                background_sequences.get(default_strain) if default_strain else None
-            )
             observations.append(
-                Observation(record_id=record.record_id, mutation=mutation, background_sequence=sequence)
+                Observation(
+                    record_id=record.record_id,
+                    mutation=mutation,
+                    background_sequence=background_sequences.get(strain),
+                )
             )
 
         signal_peptide = reference.signal_peptide
         hint = next((r.numbering_hint for r in records if r.numbering_hint), None)
-        context.numbering = infer_numbering(
-            observations,
-            background_sequences.get(default_strain, "") if default_strain else "",
-            signal_peptide,
-            hint,
-        )
+        context.numbering = infer_numbering(observations, "", signal_peptide, hint)
         context.add_warnings(context.numbering.warnings)
 
+        context.panels = self._resolve_panel_offsets(
+            protein, subtype, parsed, signal_peptide, hint, context.numbering
+        )
+        for panel in context.panels.values():
+            if panel.outcome != "resolved":
+                where = f" for strain {panel.strain!r}" if panel.strain else ""
+                context.add_warnings(
+                    [f"subtype-panel fallback unavailable{where}: {panel.evidence}"]
+                )
+
         if default_map is not None:
+            # Group-level summary only; records never read these three fields.
             context.background_sequence = background_sequences.get(default_strain)
             context.background_accession = accessions.get(default_strain)
             context.alignment_map = default_map
         else:
             context.failure_status = Status.STRAIN_NOT_FOUND.value
             context.failure_reason = (
-                f"no usable background sequence for strains {strains or ['<none>']}"
+                f"no usable article sequence for strains {strains or ['<none>']}"
             )
 
         # Stash per-strain data for the mapping phase.
@@ -352,6 +386,118 @@ class MutationMapper:
         context.alignments = alignment_maps
         context.accessions = accessions
         return context
+
+    # ------------------------------------------------------------------
+    def _resolve_panel_offsets(
+        self,
+        protein: str,
+        subtype: str,
+        parsed: list[tuple[ExtractedRecord, Any]],
+        signal_peptide: int,
+        hint: str | None,
+        numbering: NumberingResult | None,
+    ) -> dict[str, PanelNumbering]:
+        """Decide the offset the subtype panel is searched with, per strain.
+
+        The panel sequences are full translations (Met1 = 1, signal peptide
+        included), so a paper numbering from the mature protein only reproduces
+        its reference residues against the panel once the offset is applied.
+
+        The group is already one protein and subtype, and the records are
+        partitioned further by background strain, because an offset established
+        against one strain is not evidence about another. A paper reporting
+        against several strains gets one decision per strain; records with no
+        strain are their own bucket.
+
+        Within a bucket there are two sources, in order of evidential strength:
+
+        1. The article numbering, when inference resolved it *and* that offset
+           reproduces a majority of this bucket's scorable mutations. Such an
+           offset was proved against the paper's own sequence, which is better
+           evidence than anything the panel can offer, so it is reused unchanged
+           and the panel is not allowed to search alternatives on top of it.
+        2. A vote over the panel itself, otherwise.
+
+        The majority test on (1) matters: a group whose background was resolved
+        to the wrong isolate can produce a confidently "resolved" offset that
+        explains only a handful of its mutations, and carrying that into the
+        panel propagates one bad lookup into every record in the group. An
+        offset that cannot explain the strain it was derived from is not
+        evidence worth preferring over the panel.
+        """
+        hypotheses = generate_hypotheses(signal_peptide, hint)
+        scored = numbering.record_offsets if numbering is not None else {}
+        article_offset = numbering.offset if numbering is not None else None
+
+        buckets: dict[str, list[Observation]] = {}
+        for record, mutation in parsed:
+            strain = (record.neutral_strain or "").strip()
+            buckets.setdefault(strain, []).append(
+                Observation(record_id=record.record_id, mutation=mutation)
+            )
+
+        panels: dict[str, PanelNumbering] = {}
+        for strain, observations in buckets.items():
+            # Only mutations that numbering inference could actually score
+            # count towards the majority test; a record with no article
+            # sequence is silent, not evidence against the offset.
+            scorable = [o for o in observations if o.record_id in scored]
+            explained = sum(
+                1
+                for o in scorable
+                if article_offset is not None and article_offset in scored.get(o.record_id, [])
+            )
+            share = (explained / len(scorable)) if scorable else 0.0
+
+            if article_offset is not None and scorable and share >= _PANEL_CARRYOVER_MIN_SHARE:
+                panel = PanelNumbering(
+                    offset=article_offset,
+                    scheme=numbering.scheme if numbering else None,
+                    source="article numbering",
+                    outcome="resolved",
+                    strain=strain,
+                    evidence=(
+                        f"offset {article_offset:+d} carried over from the article numbering "
+                        f"({numbering.scheme if numbering else '?'}); it explains "
+                        f"{explained} of {len(scorable)} scorable mutation(s) for this strain"
+                    ),
+                )
+            else:
+                panel = infer_panel_offset(
+                    observations,
+                    hypotheses,
+                    lambda position, ref_aa: self.references.panel_has_residue(
+                        protein, subtype, position, ref_aa
+                    ),
+                )
+                panel.strain = strain
+                if article_offset is not None and scorable:
+                    panel.evidence += (
+                        f"; the article offset {article_offset:+d} was not carried over "
+                        f"because it explains only {explained} of {len(scorable)} "
+                        f"scorable mutation(s) for this strain"
+                    )
+            panels[strain] = panel
+
+            log.info(
+                "panel offset",
+                extra={
+                    "extra_fields": {
+                        "protein": protein,
+                        "subtype": subtype,
+                        "strain": strain,
+                        "records": len(observations),
+                        "offset": panel.offset,
+                        "scheme": panel.scheme,
+                        "source": panel.source,
+                        "outcome": panel.outcome,
+                        "article_offset": article_offset,
+                        "article_explained": f"{explained}/{len(scorable)}",
+                        "support": {str(k): v for k, v in panel.support.items()},
+                    }
+                },
+            )
+        return panels
 
     # ------------------------------------------------------------------
     def _resolve_background(self, strain: str, protein: str, subtype: str) -> Any:
@@ -367,7 +513,13 @@ class MutationMapper:
         return result
 
     # ------------------------------------------------------------------
-    def _align(self, reference: ReferenceMatch, sequence: str, query_id: str) -> AlignmentMap | None:
+    def _align(
+        self,
+        reference: ReferenceMatch,
+        sequence: str,
+        query_id: str,
+        source: str = "article sequence",
+    ) -> AlignmentMap | None:
         if not sequence:
             return None
         try:
@@ -383,29 +535,43 @@ class MutationMapper:
         metrics = alignment_map.metrics
         identity_ok = metrics.identity >= self.config.min_identity
         coverage_ok = metrics.coverage >= self.config.min_coverage
-        if not coverage_ok or (self.config.require_identity and not identity_ok):
+        if self.config.require_identity and not identity_ok:
             log.warning(
-                "alignment below thresholds",
+                "alignment below identity threshold, rejected",
                 extra={
                     "extra_fields": {
                         "reference": reference.record.id,
                         "query": query_id,
                         "identity": metrics.identity,
-                        "coverage": metrics.coverage,
                         "min_identity": self.config.min_identity,
-                        "min_coverage": self.config.min_coverage,
-                        "require_identity": self.config.require_identity,
                     }
                 },
             )
             return None
-        if not identity_ok:
-            # The global reference defines the coordinate system, so a
-            # cross-subtype background (H3N2 NA against an H1N1 NA reference is
-            # only ~46% identical) is still mapped. The low identity is reported
-            # as a warning instead of discarding the coordinate.
+        if not coverage_ok:
+            # A short or partial sequence still maps the positions it does cover,
+            # so low coverage is reported instead of discarding the alignment.
             log.warning(
-                "alignment below identity threshold, mapping anyway",
+                "alignment below coverage threshold, mapping anyway",
+                extra={
+                    "extra_fields": {
+                        "reference": reference.record.id,
+                        "query": query_id,
+                        "coverage": metrics.coverage,
+                        "min_coverage": self.config.min_coverage,
+                    }
+                },
+            )
+            alignment_map.warnings.append(
+                f"low_coverage: the {source} {query_id} covers only {metrics.coverage:.0%} "
+                f"of the global reference; positions outside that stretch cannot be mapped"
+            )
+        if not identity_ok:
+            # The global reference is fixed and curated (H1N1), so cross-subtype
+            # alignments are expected and their lower identity is not a defect.
+            # The note is informational; nothing is rejected or downgraded.
+            log.info(
+                "alignment identity below min_identity; expected across subtypes, mapping anyway",
                 extra={
                     "extra_fields": {
                         "reference": reference.record.id,
@@ -416,8 +582,8 @@ class MutationMapper:
                 },
             )
             alignment_map.warnings.append(
-                f"identity {metrics.identity:.4f} is below the {self.config.min_identity:.2f} "
-                f"threshold; the coordinate comes from a low-identity alignment and may be imprecise"
+                f"low_identity: the {source} {query_id} is only {metrics.identity:.0%} identical "
+                f"to the global reference; expected across subtypes, so global coordinates are approximate"
             )
         log.info(
             "alignment ok",
@@ -476,11 +642,16 @@ class MutationMapper:
                 "confidence": numbering.confidence,
                 "evidence": numbering.evidence,
                 "outcome": numbering.outcome,
+                "explained": numbering.explained,
+                "scorable": numbering.scorable,
                 "support": {str(k): v for k, v in numbering.support.items()},
                 "record_offsets": {
                     rid: offsets for rid, offsets in numbering.record_offsets.items()
                 },
             }
+            record_panel = context.panel_for(record.neutral_strain)
+            if record_panel is not None:
+                base.inferred_numbering["panel"] = record_panel.to_dict()
 
         backgrounds = context.backgrounds
         alignments = context.alignments
@@ -491,15 +662,10 @@ class MutationMapper:
         alignment_map = alignments.get(strain)
         accession = accessions.get(strain)
 
-        if not strain and backgrounds:
-            # No strain on the record: borrow the group's background so the
-            # paper-wide numbering inference can still be applied.
-            group_strain = next(iter(backgrounds))
-            sequence = backgrounds[group_strain]
-            alignment_map = alignments.get(group_strain)
-            accession = accessions.get(group_strain)
+        if not strain:
             base.warnings.append(
-                f"no neutral strain on record; used group background {group_strain!r}"
+                "no neutral strain on record; no article sequence available, "
+                "so the subtype-panel fallback is the only route"
             )
 
         # --- no background for this record -> fallback path ------------
@@ -556,7 +722,7 @@ class MutationMapper:
             offset = record_offsets[0]
             base.warnings.append(
                 f"record uses {numbering.offset_schemes.get(offset, f'offset{offset:+d}')} "
-                f"(offset {offset:+d}) rather than the group's "
+                f"(offset {offset:+d}) instead of the group's "
                 f"{numbering.scheme} (offset {numbering.offset:+d})"
             )
 
@@ -567,7 +733,7 @@ class MutationMapper:
             base.background_aa = sequence[background_position - 1].upper()
         else:
             base.warnings.append(
-                f"background position {background_position} outside sequence 1..{len(sequence)}"
+                f"position {background_position} is outside the article sequence (1..{len(sequence)})"
             )
 
         # The offset must reproduce the paper's reference residue in *this*
@@ -583,7 +749,7 @@ class MutationMapper:
                 base,
                 miss_status=Status.NUMBERING_UNRESOLVED.value,
                 miss_error=(
-                    f"background has {base.background_aa} at position {background_position} "
+                    f"article sequence has {base.background_aa} at position {background_position} "
                     f"but the paper reports {mutation.ref_aa}; no candidate numbering "
                     f"reproduces this mutation"
                 ),
@@ -592,7 +758,7 @@ class MutationMapper:
                 return attempted
             base.status = Status.NUMBERING_UNRESOLVED.value
             base.error = (
-                f"background has {base.background_aa} at position {background_position} "
+                f"article sequence has {base.background_aa} at position {background_position} "
                 f"but the paper reports {mutation.ref_aa}; no candidate numbering "
                 f"reproduces this mutation"
             )
@@ -606,7 +772,7 @@ class MutationMapper:
                 context,
                 base,
                 miss_status=Status.ALIGNMENT_FAILED.value,
-                miss_error=f"no alignment for background {strain!r}",
+                miss_error=f"article sequence for strain {strain!r} could not be aligned to the global reference",
             )
             if attempted is not None:
                 return attempted
@@ -621,7 +787,7 @@ class MutationMapper:
         if global_position is None:
             situation = alignment_map.describe_site(background_position).get("situation")
             base.status = Status.ALIGNMENT_FAILED.value
-            base.error = f"background position {background_position} is {situation}"
+            base.error = f"article sequence position {background_position} is {situation}"
             return base
 
         global_aa = alignment_map.ref_residue_at_query(background_position)
@@ -642,8 +808,8 @@ class MutationMapper:
 
         if global_aa and global_aa != mutation.ref_aa:
             base.warnings.append(
-                f"background strain has {mutation.ref_aa} at global position {global_position} "
-                f"but the global reference has {global_aa}; the mutation is "
+                f"global reference has {global_aa} at position {global_position} "
+                f"(article strain has {mutation.ref_aa}); reported as "
                 f"{base.global_mutation_1letter} in global coordinates"
             )
         if global_aa and global_aa == mutation.mutant_aa:
@@ -654,8 +820,6 @@ class MutationMapper:
 
         base.status = Status.RESOLVED.value
         base.confidence = numbering.confidence
-        if alignment_map.metrics.identity < self.config.min_identity:
-            base.confidence = Confidence.LOW.value
         return base
 
     # ------------------------------------------------------------------
@@ -695,10 +859,8 @@ class MutationMapper:
         strain = (record.neutral_strain or "").strip()
         sequence = context.backgrounds.get(strain)
         alignment_map = context.alignments.get(strain)
-        if sequence is None and context.backgrounds:
-            group_strain = next(iter(context.backgrounds))
-            sequence = context.backgrounds[group_strain]
-            alignment_map = context.alignments.get(group_strain)
+        if sequence is None:
+            return
 
         global_positions: list[str] = []
         global_aas: list[str] = []
@@ -768,10 +930,13 @@ class MutationMapper:
     ) -> MappingResult | None:
         """Resolve from the subtype panel when the background is unavailable.
 
-        The panel sequence stands in for the background, so the paper's
-        numbering is assumed to be the panel's numbering. The panel sequence is
-        still aligned to the global reference, so the reported coordinate is a
-        genuine global coordinate rather than the paper's raw position.
+        The panel sequence stands in for the background. Because the panel holds
+        full translations (Met1 = 1, signal peptide included), the paper's
+        position is converted into panel coordinates with the group's panel
+        offset before any residue is read - see :meth:`_resolve_panel_offset`.
+        The panel sequence is then aligned to the global reference, so the
+        reported coordinate is a genuine global coordinate rather than the
+        paper's raw position.
 
         ``miss_status``/``miss_error`` override the failure reported when the
         panel has no match - callers that reach the fallback after a real
@@ -779,15 +944,49 @@ class MutationMapper:
         status instead of a misleading "strain not found". Returns ``None`` on
         a miss so the caller can fall through to its own failure path.
         """
+        panel = context.panel_for(record.neutral_strain)
+        if panel is None or panel.offset is None:
+            # No offset means the panel cannot be searched honestly: at the raw
+            # position it would miss every mature-numbered HA/NA mutation, and
+            # any hit it did score would be coincidence.
+            # The panel being unusable is never itself the headline failure:
+            # the caller's own reason (residue mismatch, unresolved numbering,
+            # strain not found) is what the record actually failed on.
+            base.status = miss_status or context.failure_status or Status.STRAIN_NOT_FOUND.value
+            base.error = miss_error or context.failure_reason or (
+                panel.evidence if panel else "no subtype-panel offset resolved"
+            )
+            reason = (
+                f"subtype-panel fallback not attempted: {panel.evidence}"
+                if panel
+                else "subtype-panel fallback not attempted: no panel offset resolved"
+            )
+            if reason not in base.warnings:
+                base.warnings.append(reason)
+            log.warning(
+                "fallback skipped",
+                extra={
+                    "extra_fields": {
+                        "record_id": record.record_id,
+                        "protein": record.protein,
+                        "subtype": record.subtype,
+                        "outcome": panel.outcome if panel else "missing",
+                    }
+                },
+            )
+            return None
+
+        offset = panel.offset
+        panel_position = mutation.position + offset
         chosen = self.references.select_fallback(
-            record.protein, record.subtype, mutation.position, mutation.ref_aa
+            record.protein, record.subtype, mutation.position, mutation.ref_aa, offset
         )
         if chosen is None:
             base.status = miss_status or Status.STRAIN_NOT_FOUND.value
             base.error = miss_error or context.failure_reason or (
-                "no background sequence and no subtype-panel match"
+                "no article sequence and no subtype-panel match"
             )
-            base.warnings.append(self._fallback_miss_reason(record, mutation))
+            base.warnings.append(self._fallback_miss_reason(record, mutation, offset))
             log.warning(
                 "fallback miss",
                 extra={
@@ -796,6 +995,8 @@ class MutationMapper:
                         "protein": record.protein,
                         "subtype": record.subtype,
                         "position": mutation.position,
+                        "panel_position": panel_position,
+                        "offset": offset,
                         "ref_aa": mutation.ref_aa,
                         "reason": base.warnings[-1],
                     }
@@ -811,6 +1012,9 @@ class MutationMapper:
                     "protein": record.protein,
                     "subtype": record.subtype,
                     "position": mutation.position,
+                    "panel_position": panel_position,
+                    "offset": offset,
+                    "offset_source": panel.source,
                     "ref_aa": mutation.ref_aa,
                     "chosen": chosen.id,
                 }
@@ -820,20 +1024,22 @@ class MutationMapper:
         base.status = Status.RESOLVED_FALLBACK.value
         base.confidence = Confidence.LOW.value
         base.accession = chosen.id
-        base.background_aa = chosen.residue(mutation.position)
-        base.background_position = mutation.position
+        base.background_aa = chosen.residue(panel_position)
+        base.background_position = panel_position
 
-        alignment_map = self._align(context.reference, chosen.sequence, chosen.id)
+        alignment_map = self._align(
+            context.reference, chosen.sequence, chosen.id, source="subtype-panel sequence"
+        )
         if alignment_map is None:
-            gate = (
-                "identity/coverage thresholds"
+            reason = (
+                "the alignment was below the identity threshold or MAFFT failed"
                 if self.config.require_identity
-                else "coverage threshold"
+                else "MAFFT failed"
             )
             base.status = Status.ALIGNMENT_FAILED.value
             base.error = (
                 f"fallback reference {chosen.id} could not be aligned to "
-                f"{context.reference.record.id} above the {gate}"
+                f"{context.reference.record.id}: {reason}"
             )
             base.warnings.append(
                 f"fallback: numbering assumed identical to subtype reference {chosen.id}; low confidence"
@@ -844,14 +1050,17 @@ class MutationMapper:
         base.coverage = alignment_map.metrics.coverage
         base.warnings.extend(alignment_map.warnings)
 
-        global_position = alignment_map.global_position(mutation.position)
+        global_position = alignment_map.global_position(panel_position)
         if global_position is None:
-            situation = alignment_map.describe_site(mutation.position).get("situation")
+            situation = alignment_map.describe_site(panel_position).get("situation")
             base.status = Status.ALIGNMENT_FAILED.value
-            base.error = f"fallback position {mutation.position} is {situation}"
+            base.error = (
+                f"fallback position {panel_position} (paper {mutation.position} "
+                f"{offset:+d}) is {situation}"
+            )
             return base
 
-        global_aa = alignment_map.ref_residue_at_query(mutation.position)
+        global_aa = alignment_map.ref_residue_at_query(panel_position)
         base.global_position = global_position
         base.global_reference_aa = global_aa
 
@@ -863,31 +1072,34 @@ class MutationMapper:
             base.global_mutation_3letter = f"{ref_three}{global_position}{three}"
 
         base.warnings.append(
-            f"fallback: numbering assumed identical to subtype reference {chosen.id}; low confidence"
+            f"fallback: article sequence unavailable; the paper's position {mutation.position} "
+            f"was read at position {panel_position} of subtype reference {chosen.id} "
+            f"(offset {offset:+d}); low confidence"
         )
         if global_aa and global_aa != mutation.ref_aa:
             base.warnings.append(
-                f"fallback reference has {mutation.ref_aa} at position {mutation.position} "
+                f"fallback reference has {mutation.ref_aa} at position {panel_position} "
                 f"but the global reference has {global_aa} at global position {global_position}"
             )
         return base
 
     # ------------------------------------------------------------------
-    def _fallback_miss_reason(self, record: ExtractedRecord, mutation: Any) -> str:
-        """Explain why the subtype panel could not stand in for the background."""
+    def _fallback_miss_reason(
+        self, record: ExtractedRecord, mutation: Any, offset: int
+    ) -> str:
+        """Explain why the subtype panel could not stand in for the background.
+
+        The residues are reported at the panel position actually searched, so
+        the message can be checked against the panel FASTA directly.
+        """
         candidates = self.references.fallback_candidates(record.protein, record.subtype)
         if not candidates:
             return (
                 f"fallback: no subtype-panel sequence for protein {record.protein!r} "
                 f"subtype {record.subtype!r}"
             )
-        observed = sorted(
-            {
-                f"{c.id}={c.residue(mutation.position) or 'out-of-range'}"
-                for c in candidates
-            }
-        )
+        panel_position = mutation.position + offset
         return (
             f"fallback: no subtype-panel sequence has {mutation.ref_aa} at position "
-            f"{mutation.position} (panel: {', '.join(observed)})"
+            f"{panel_position} (paper {mutation.position} {offset:+d})"
         )
