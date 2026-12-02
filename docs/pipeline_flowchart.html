@@ -890,7 +890,7 @@
         <dt>Does</dt>
         <dd>Runs <code>MutationMapper</code> with MAFFT plus the NCBI resolver, writes JSON / CSV / log artifacts under <code>output/</code>, then merges each <code>alignment_{column}</code> value back into the run records and the matching dataset rows.</dd>
         <dt>Defaults</dt>
-        <dd><code>MAPPER_REQUIRE_IDENTITY=false</code> &middot; <code>MAPPER_MIN_IDENTITY=0.80</code> &middot; <code>MAPPER_MIN_COVERAGE=0.85</code> &middot; <code>MAPPER_MAFFT_TIMEOUT=120</code> &middot; <code>MAPPER_NCBI_RETRIES=3</code> &middot; <code>MAPPER_NCBI_CACHE=true</code> &middot; <code>MAPPER_NCBI_OFFLINE=false</code> &middot; <code>MAPPER_LOG_LEVEL=INFO</code> &middot; optional <code>MAFFT_COMMAND</code> (e.g. <code>wsl mafft</code>)</dd>
+        <dd><code>MAPPER_REQUIRE_IDENTITY=false</code> &middot; <code>MAPPER_MIN_IDENTITY=0.0</code> (identity is informational; set &gt;0 only with <code>MAPPER_REQUIRE_IDENTITY=true</code> to hard-reject) &middot; <code>MAPPER_MIN_COVERAGE=0.85</code> &middot; <code>MAPPER_MAFFT_TIMEOUT=120</code> &middot; <code>MAPPER_NCBI_RETRIES=3</code> &middot; <code>MAPPER_NCBI_CACHE=true</code> &middot; <code>MAPPER_NCBI_OFFLINE=false</code> &middot; <code>MAPPER_LOG_LEVEL=INFO</code> &middot; optional <code>MAFFT_COMMAND</code> (e.g. <code>wsl mafft</code>)</dd>
       </dl>
     </article>
 
