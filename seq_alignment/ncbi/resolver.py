@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ..log_config import get_logger
-from ..parsing.strain import strain_variants
+from ..parsing.strain import strain_variants, variant_kind
 from ..parsing.subtype import normalize_subtype, subtype_for_protein
 from .candidates import (
     Candidate,
@@ -96,128 +96,45 @@ class BackgroundResolver:
         )
 
         expected_length = self.expected_lengths.get(protein)
-        collected: list[GenBankRecord] = []
-        seen_accessions: set[str] = set()
 
+        # The strain exactly as extracted from the paper is tried first, in full
+        # (nucleotide, then protein database). Looser variants are only fallbacks
+        # for when that strain yields no accepted CDS at all.
+        chosen: Candidate | None = None
+        used_variant: str | None = None
+        any_collected = False
+        last_collected: list[GenBankRecord] = []
+        last_ranked: list[Candidate] = []
         for variant in variants:
-            for term in _protein_terms(protein):
-                query = f'"{variant}" {term}'
-                result.queries.append(query)
-                try:
-                    ids = self.client.esearch("nuccore", query, retmax=max_records)
-                except NcbiError as exc:
-                    result.warnings.append(f"esearch failed for {query!r}: {exc}")
-                    log.warning(
-                        "esearch failed",
-                        extra={"extra_fields": {"db": "nuccore", "query": query, "error": str(exc)}},
-                    )
-                    continue
+            collected, ranked, chosen = self._try_variant(
+                variant, protein, result, expected_length, max_records
+            )
+            if collected:
+                any_collected = True
+                last_collected, last_ranked = collected, ranked
+            if chosen is not None:
+                used_variant = variant
+                break
+            log.info(
+                "variant produced no accepted candidate",
+                extra={"extra_fields": {"variant": variant, "strain": strain, "protein": protein}},
+            )
 
-                log.info(
-                    "esearch",
+        if chosen is None:
+            if not any_collected:
+                result.error = f"no NCBI nucleotide records found for strain {strain!r}"
+                log.warning(
+                    "no nucleotide records",
                     extra={
                         "extra_fields": {
-                            "db": "nuccore",
-                            "query": query,
-                            "hits": len(ids),
-                            "ids": ids[:max_records],
+                            "strain": strain,
+                            "protein": protein,
+                            "queries": result.queries,
+                            "hint": "the strain name may not match an NCBI isolate (e.g. a lab or cell-line name)",
                         }
                     },
                 )
-
-                for accession in ids:
-                    if accession in seen_accessions:
-                        continue
-                    seen_accessions.add(accession)
-                    try:
-                        text = self.client.efetch_genbank("nuccore", accession)
-                    except NcbiError as exc:
-                        result.warnings.append(f"efetch failed for {accession}: {exc}")
-                        log.warning(
-                            "efetch failed",
-                            extra={"extra_fields": {"db": "nuccore", "accession": accession, "error": str(exc)}},
-                        )
-                        continue
-                    for record in parse_genbank(text):
-                        collected.append(record)
-                        log.debug(
-                            "record fetched",
-                            extra={
-                                "extra_fields": {
-                                    "accession": record.accession_version,
-                                    "organism": record.organism,
-                                    "serotype": record.serotype,
-                                    "segment": record.segment,
-                                    "cds_count": len(record.cds_features),
-                                }
-                            },
-                        )
-
-                if collected:
-                    log.info(
-                        "variant matched",
-                        extra={
-                            "extra_fields": {
-                                "variant": variant,
-                                "query": query,
-                                "records": len(collected),
-                                "skipped_variants": variants[variants.index(variant) + 1 :],
-                            }
-                        },
-                    )
-                    break
-            if collected:
-                break
-
-        if not collected:
-            result.error = f"no NCBI nucleotide records found for strain {strain!r}"
-            log.warning(
-                "no nucleotide records",
-                extra={
-                    "extra_fields": {
-                        "strain": strain,
-                        "protein": protein,
-                        "queries": result.queries,
-                        "hint": "the strain name may not be an influenza isolate (e.g. a lab or cell-line name)",
-                    }
-                },
-            )
-            return result
-
-        ranked = rank_candidates(collected, protein, expected_length)
-        result.candidates = [c.to_dict() for c in ranked[:10]]
-        log.info(
-            "candidates ranked",
-            extra={
-                "extra_fields": {
-                    "strain": strain,
-                    "protein": protein,
-                    "collected": len(collected),
-                    "accepted": len(ranked),
-                    "rejected": explain_rejections(collected, protein, expected_length),
-                    "top": [
-                        {
-                            "accession": c.accession,
-                            "score": c.score,
-                            "length": c.cds.length,
-                            "reasons": c.reasons,
-                        }
-                        for c in ranked[:5]
-                    ],
-                }
-            },
-        )
-
-        chosen: Candidate | None = best_candidate(collected, protein, expected_length)
-        if chosen is None:
-            # Retry against the protein database, which sometimes has records
-            # the nucleotide search misses.
-            log.info(
-                "no nucleotide candidate accepted, retrying protein db",
-                extra={"extra_fields": {"strain": strain, "protein": protein}},
-            )
-            chosen = self._resolve_from_protein_db(variants, protein, result, expected_length)
-            if chosen is None:
+            else:
                 result.error = f"no CDS matching protein {protein} for strain {strain!r}"
                 log.warning(
                     "no candidate accepted",
@@ -225,15 +142,26 @@ class BackgroundResolver:
                         "extra_fields": {
                             "strain": strain,
                             "protein": protein,
-                            "collected": len(collected),
-                            "best_score": ranked[0].score if ranked else None,
-                            "reasons": ranked[0].reasons if ranked else None,
-                            "rejected": explain_rejections(collected, protein, expected_length),
-                            "hint": "the strain name may not be an influenza isolate (e.g. a lab or cell-line name)",
+                            "collected": len(last_collected),
+                            "best_score": last_ranked[0].score if last_ranked else None,
+                            "reasons": last_ranked[0].reasons if last_ranked else None,
+                            "rejected": explain_rejections(last_collected, protein, expected_length),
                         }
                     },
                 )
-                return result
+            return result
+
+        kind = variant_kind(strain, used_variant or "")
+        if kind == "year":
+            # The same isolate under the other year spelling. Recorded in the
+            # log only: it carries no risk, the chosen accession is in the
+            # output either way, and a group's warnings are broadcast to every
+            # record in it - so emitting one per strain would bury the warnings
+            # that do signal a problem.
+            log.info(
+                "resolved via year-normalised variant",
+                extra={"extra_fields": {"strain": strain, "variant": used_variant, "protein": protein}},
+            )
 
         result.sequence = chosen.sequence
         result.accession = chosen.accession
@@ -260,7 +188,7 @@ class BackgroundResolver:
 
         if chosen.cds.is_partial:
             result.warnings.append(
-                f"background CDS {chosen.accession} is partial ({chosen.cds.location}); "
+                f"article sequence {chosen.accession} is a partial CDS; "
                 "positions outside the translation cannot be mapped"
             )
 
@@ -269,14 +197,12 @@ class BackgroundResolver:
             wanted = subtype_for_protein(subtype, protein)
             got = subtype_for_protein(serotype, protein)
             if wanted and got and wanted != got:
-                # Known limitation: a mismatch is reported but not rejected, so a
-                # loose strain variant (e.g. the bare location "Hong Kong") can
-                # still win with a record of the wrong influenza type. The
+                # Known limitation: a mismatch is reported but not rejected, so
+                # a record of the wrong influenza type can still win. The
                 # alignment identity is reported downstream as a warning.
                 result.warnings.append(
-                    f"serotype_mismatch: background record {chosen.accession} has serotype "
-                    f"{serotype}, which does not match requested {subtype}; the background "
-                    "sequence may come from the wrong virus"
+                    f"serotype_mismatch: article sequence {chosen.accession} has serotype "
+                    f"{serotype}, not the requested {subtype}; it may be the wrong virus"
                 )
                 log.warning(
                     "serotype mismatch",
@@ -293,6 +219,112 @@ class BackgroundResolver:
         return result
 
     # ------------------------------------------------------------------
+    def _try_variant(
+        self,
+        variant: str,
+        protein: str,
+        result: BackgroundResult,
+        expected_length: int | None,
+        max_records: int,
+    ) -> tuple[list[GenBankRecord], list[Candidate], Candidate | None]:
+        """Search one strain variant: nucleotide first, then the protein database.
+
+        Each search is first narrowed by the protein term and then run on the
+        strain alone, since a protein term can make an otherwise exact strain
+        match return nothing.
+        """
+        terms: list[str | None] = [*_protein_terms(protein), None]
+        collected: list[GenBankRecord] = []
+        seen_accessions: set[str] = set()
+
+        for term in terms:
+            query = f'"{variant}" {term}' if term else f'"{variant}"'
+            result.queries.append(query)
+            try:
+                # A strain-only query returns every segment (and duplicates), so
+                # it needs a wider window or the requested protein can fall off.
+                ids = self.client.esearch("nuccore", query, retmax=max_records if term else max(max_records, 24))
+            except NcbiError as exc:
+                result.warnings.append(f"esearch failed for {query!r}: {exc}")
+                log.warning(
+                    "esearch failed",
+                    extra={"extra_fields": {"db": "nuccore", "query": query, "error": str(exc)}},
+                )
+                continue
+
+            log.info(
+                "esearch",
+                extra={
+                    "extra_fields": {"db": "nuccore", "query": query, "hits": len(ids), "ids": ids}
+                },
+            )
+
+            for accession in ids:
+                if accession in seen_accessions:
+                    continue
+                seen_accessions.add(accession)
+                try:
+                    text = self.client.efetch_genbank("nuccore", accession)
+                except NcbiError as exc:
+                    result.warnings.append(f"efetch failed for {accession}: {exc}")
+                    log.warning(
+                        "efetch failed",
+                        extra={"extra_fields": {"db": "nuccore", "accession": accession, "error": str(exc)}},
+                    )
+                    continue
+                for record in parse_genbank(text):
+                    collected.append(record)
+                    log.debug(
+                        "record fetched",
+                        extra={
+                            "extra_fields": {
+                                "accession": record.accession_version,
+                                "organism": record.organism,
+                                "serotype": record.serotype,
+                                "segment": record.segment,
+                                "cds_count": len(record.cds_features),
+                            }
+                        },
+                    )
+
+            if not collected:
+                continue
+
+            ranked = rank_candidates(collected, protein, expected_length)
+            chosen = best_candidate(collected, protein, expected_length)
+            log.info(
+                "candidates ranked",
+                extra={
+                    "extra_fields": {
+                        "variant": variant,
+                        "query": query,
+                        "protein": protein,
+                        "collected": len(collected),
+                        "accepted": len(ranked),
+                        "rejected": explain_rejections(collected, protein, expected_length),
+                        "top": [
+                            {"accession": c.accession, "score": c.score, "length": c.cds.length, "reasons": c.reasons}
+                            for c in ranked[:5]
+                        ],
+                    }
+                },
+            )
+            if chosen is not None:
+                result.candidates = [c.to_dict() for c in ranked[:10]]
+                return collected, ranked, chosen
+            # Records were found but none qualified; widen with the next query.
+
+        ranked = rank_candidates(collected, protein, expected_length) if collected else []
+        if ranked:
+            result.candidates = [c.to_dict() for c in ranked[:10]]
+        log.info(
+            "no nucleotide candidate accepted, retrying protein db",
+            extra={"extra_fields": {"variant": variant, "protein": protein}},
+        )
+        chosen = self._resolve_from_protein_db([variant], protein, result, expected_length)
+        return collected, ranked, chosen
+
+    # ------------------------------------------------------------------
     def _resolve_from_protein_db(
         self,
         variants: list[str],
@@ -301,8 +333,8 @@ class BackgroundResolver:
         expected_length: int | None = None,
     ) -> Candidate | None:
         for variant in variants:
-            for term in _protein_terms(protein):
-                query = f'"{variant}" {term}'
+            for term in [*_protein_terms(protein), None]:
+                query = f'"{variant}" {term}' if term else f'"{variant}"'
                 try:
                     ids = self.client.esearch("protein", query, retmax=5)
                 except NcbiError as exc:
