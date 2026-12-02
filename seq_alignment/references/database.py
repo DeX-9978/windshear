@@ -10,7 +10,10 @@ Two curated FASTA files back the mapper:
 * ``subtype_reference.fasta`` - a panel of subtype sequences used by the fallback
   path when the neutral strain cannot be resolved or its numbering does not
   reproduce the paper's mutation. Panel selection requires both protein and
-  subtype to match.
+  subtype to match. These are full translations in the same convention as the
+  global reference (Met1 = 1, signal peptide included), so the paper's position
+  must be offset into panel coordinates before a residue is read - see the
+  ``offset`` argument of :meth:`ReferenceDB.select_fallback`.
 
 Protein and subtype are read from the underscore-delimited FASTA identifier
 (``{protein}_{subtype}_...``), never from the free-form description.
@@ -150,14 +153,41 @@ class ReferenceDB:
                 matches.append(record)
         return matches
 
+    def panel_has_residue(
+        self,
+        protein: str,
+        subtype: str,
+        panel_position: int,
+        ref_aa: str,
+    ) -> bool:
+        """True when any panel sequence carries ``ref_aa`` at ``panel_position``.
+
+        ``panel_position`` is already in panel coordinates, so the caller has
+        applied the offset. Used as the probe for the panel offset vote.
+        """
+        if panel_position < 1:
+            return False
+        return any(
+            r.residue(panel_position) == ref_aa
+            for r in self.fallback_candidates(protein, subtype)
+        )
+
     def select_fallback(
         self,
         protein: str,
         subtype: str,
         position: int,
         ref_aa: str,
+        offset: int,
     ) -> FastaRecord | None:
-        """Pick a subtype-panel sequence whose residue at ``position`` is ``ref_aa``.
+        """Pick a subtype-panel sequence that carries ``ref_aa`` at the mutation site.
+
+        ``position`` is the paper's position and ``offset`` converts it into
+        panel coordinates, so the residue is read at ``position + offset``. The
+        offset is required rather than defaulted because the panel sequences are
+        full translations including the signal peptide: searching at the paper's
+        raw position misses every mature-numbered HA and NA mutation, and a
+        silent default of 0 is exactly how that bug gets reintroduced.
 
         Deterministic tie-breaker: exact subtype match, then exact protein
         match, then the length closest to the median of the matching set, then
@@ -167,7 +197,11 @@ class ReferenceDB:
         if not candidates:
             return None
 
-        hits = [r for r in candidates if r.residue(position) == ref_aa]
+        panel_position = position + offset
+        if panel_position < 1:
+            return None
+
+        hits = [r for r in candidates if r.residue(panel_position) == ref_aa]
         if not hits:
             return None
 
