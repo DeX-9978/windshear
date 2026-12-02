@@ -43,15 +43,39 @@ class Candidate:
         }
 
 
-def _product_matches(product: str | None, protein: str) -> bool:
-    """True when the protein code appears as a whole word in the product name.
+_GENERIC_WORDS = frozenset({"protein", "glycoprotein", "polyprotein", "polypeptide"})
+_WORD_SPLIT = re.compile(r"[^a-z0-9]+")
 
-    Whole-word matching keeps short codes honest (``PA`` must not match
-    "polymerase"; ``E`` must not match "envelope") for every pathogen.
+
+def _acronyms(product: str) -> set[str]:
+    """Initials of a product name, with and without generic words.
+
+    ``matrix protein 2`` -> {``mp2``, ``m2``}; ``non-structural protein 1`` ->
+    {``nsp1``, ``ns1``}; ``envelope protein`` -> {``ep``, ``e``}. Digits are kept
+    whole, so the result can be compared with a protein code such as ``M2``.
+    """
+    words = [w for w in _WORD_SPLIT.split(product.lower()) if w]
+
+    def initials(items: list[str]) -> str:
+        return "".join(w if w.isdigit() else w[0] for w in items)
+
+    return {initials(words), initials([w for w in words if w not in _GENERIC_WORDS])} - {""}
+
+
+def _product_matches(product: str | None, protein: str) -> bool:
+    """True when the product name denotes the protein, for any pathogen.
+
+    Matches the protein code as a whole word (``PA`` must not match
+    "polymerase"; ``E`` must not match "envelope") or the product's initials
+    (``matrix protein 2`` -> ``M2``), which covers records that carry only a
+    gene such as ``M`` and a descriptive product.
     """
     if not product or not protein:
         return False
-    return _word_boundary_match(product.lower(), protein.lower())
+    code = protein.lower()
+    if _word_boundary_match(product.lower(), code):
+        return True
+    return code in _acronyms(product)
 
 
 def _word_boundary_match(text: str, token: str) -> bool:
