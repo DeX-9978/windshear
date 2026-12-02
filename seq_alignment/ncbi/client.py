@@ -150,14 +150,25 @@ class NcbiClient:
             raise NcbiError(f"offline mode: no cached esearch result for {term!r}")
 
         log.debug("esearch cache miss", extra={"extra_fields": {"db": db, "term": term}})
-        text = self._request(
-            "esearch.fcgi",
-            {"db": db, "term": term, "retmode": "json", "retmax": str(retmax)},
-        )
-        try:
-            payload = json.loads(text)
-        except ValueError as exc:
-            raise NcbiError(f"NCBI esearch returned non-JSON for {term!r}") from exc
+        # NCBI answers rate-limit and overload conditions with an HTTP 200 HTML/XML
+        # error page, so a non-JSON body is treated as transient and retried.
+        payload = None
+        for attempt in range(max(self.retries, 1)):
+            text = self._request(
+                "esearch.fcgi",
+                {"db": db, "term": term, "retmode": "json", "retmax": str(retmax)},
+            )
+            try:
+                payload = json.loads(text)
+                break
+            except ValueError as exc:
+                log.warning(
+                    "esearch returned non-JSON, retrying",
+                    extra={"extra_fields": {"db": db, "term": term, "attempt": attempt + 1}},
+                )
+                if attempt + 1 >= max(self.retries, 1):
+                    raise NcbiError(f"NCBI esearch returned non-JSON for {term!r}") from exc
+                time.sleep(2**attempt)
 
         result = payload.get("esearchresult") or {}
         ids = [str(i) for i in (result.get("idlist") or [])]
