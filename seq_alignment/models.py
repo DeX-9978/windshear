@@ -105,6 +105,11 @@ class NumberingResult:
     confidence: str
     evidence: str
     outcome: str = "resolved"
+    # How much of the group the chosen offset actually explains. Kept separate
+    # from the vote counts because a hypothesis can win its vote decisively and
+    # still fail most of the group - the signature of a mis-resolved background.
+    explained: int = 0
+    scorable: int = 0
     candidates: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     # Offsets that reproduce each record's reference residue, keyed by record_id.
@@ -118,6 +123,50 @@ class NumberingResult:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+@dataclass
+class PanelNumbering:
+    """The offset the subtype panel is searched with, and where it came from.
+
+    The panel holds full translations (Met1 = 1, signal peptide included), so a
+    paper that numbers from the mature protein only reproduces its reference
+    residues against the panel once the offset is applied. Searching at the
+    paper's raw position silently misses every mature-numbered HA and NA
+    mutation, and now and then hits an unrelated site by coincidence.
+
+    ``source`` records whether the offset came from the article sequence (the
+    stronger evidence, reused as-is) or from a vote over the panel itself.
+
+    One of these is resolved per *background strain* within a group, not per
+    group: one paper can report mutations against several strains, and an
+    offset established for one strain is not evidence about another.
+    """
+
+    offset: int | None
+    scheme: str | None
+    source: str
+    outcome: str
+    evidence: str
+    strain: str = ""
+    support: dict[int, int] = field(default_factory=dict)
+    record_offsets: dict[str, list[int]] = field(default_factory=dict)
+
+    @property
+    def usable(self) -> bool:
+        return self.offset is not None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "offset": self.offset,
+            "scheme": self.scheme,
+            "source": self.source,
+            "outcome": self.outcome,
+            "evidence": self.evidence,
+            "strain": self.strain,
+            "support": {str(k): v for k, v in self.support.items()},
+            "record_offsets": dict(self.record_offsets),
+        }
 
 
 @dataclass
