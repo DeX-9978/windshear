@@ -186,7 +186,7 @@ class MapperConfig:
     subtype_reference_path: Path = field(default_factory=lambda: MODULE_DIR / "references" / "subtype_reference.fasta")
     cache_dir: Path = field(default_factory=lambda: BASE_DIR / "cache" / "ncbi")
     output_dir: Path = field(default_factory=lambda: BASE_DIR / "output")
-    log_dir: Path = field(default_factory=lambda: BASE_DIR / "logs")
+    log_dir: Path = field(default_factory=lambda: BASE_DIR / "logs" / "sequence_alignment")
 
     # --- aligner ---------------------------------------------------------
     mafft_command: str = "wsl mafft"
@@ -194,11 +194,12 @@ class MapperConfig:
     mafft_timeout_s: int = 120
 
     # --- thresholds ------------------------------------------------------
-    min_identity: float = 0.80
-    min_coverage: float = 0.85
-    # The global reference defines the coordinate system, so a cross-subtype
-    # background (H3N2 NA against an H1N1 NA reference, ~46% identity) is still
-    # aligned and mapped. Set to True to reject such alignments outright.
+    # The global reference is fixed and curated (H1N1 A/California/07/2009), so
+    # cross-subtype alignments are expected and their lower identity is not a
+    # defect. min_identity is only used as a hard gate when require_identity is
+    # True; by default nothing is rejected or flagged for low identity.
+    min_identity: float = 0.0
+    min_coverage: float = 0.50
     require_identity: bool = False
 
     # --- NCBI ------------------------------------------------------------
@@ -235,10 +236,10 @@ class MapperConfig:
             ),
             cache_dir=Path(_env_str("MAPPER_CACHE_DIR", str(BASE_DIR / "cache" / "ncbi")) or ""),
             output_dir=Path(_env_str("MAPPER_OUTPUT_DIR", str(BASE_DIR / "output")) or ""),
-            log_dir=Path(_env_str("MAPPER_LOG_DIR", str(BASE_DIR / "logs")) or ""),
+            log_dir=Path(_env_str("MAPPER_LOG_DIR", str(BASE_DIR / "logs" / "sequence_alignment")) or ""),
             mafft_command=_env_str("MAFFT_COMMAND", "wsl mafft") or "wsl mafft",
             mafft_timeout_s=_env_int("MAPPER_MAFFT_TIMEOUT", 120),
-            min_identity=_env_float("MAPPER_MIN_IDENTITY", 0.80),
+            min_identity=_env_float("MAPPER_MIN_IDENTITY", 0.0),
             min_coverage=_env_float("MAPPER_MIN_COVERAGE", 0.85),
             require_identity=_env_bool("MAPPER_REQUIRE_IDENTITY", False),
             ncbi_email=_env_str("NCBI_EMAIL") or _env_str("UNPAYWALL_EMAIL"),
