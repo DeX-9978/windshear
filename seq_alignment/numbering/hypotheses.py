@@ -18,9 +18,6 @@ _HINT_BARE_INT = re.compile(r"^[+-]?\d+$")
 SCHEME_DESCRIPTIONS: dict[str, str] = {
     "sequential": "sequential numbering including the signal peptide (Met1 = 1)",
     "mature": "mature numbering with the signal peptide removed",
-    "mature_plus1": "mature numbering with the historical +1 offset",
-    "minus1": "paper numbering one lower than the background sequence",
-    "plus1": "paper numbering one higher than the background sequence",
     "hint": "explicit numbering hint from the dataset",
 }
 
@@ -61,7 +58,10 @@ def generate_hypotheses(signal_peptide: int, hint: str | None = None) -> list[Nu
     """Build the ordered, de-duplicated hypothesis list for a protein.
 
     ``signal_peptide`` is the deterministic signal peptide length for the
-    reference. For proteins without a cleaved signal peptide it is 0, which
+    reference. Only two schemes are considered: ``sequential`` (offset 0) and
+    ``mature`` (offset = signal peptide length). Arbitrary ±1 offsets are not
+    generated - they had no biological basis and produced spurious ambiguity.
+    For proteins without a cleaved signal peptide the offset is 0, which
     collapses ``sequential`` and ``mature`` into a single hypothesis.
     """
     sp = max(0, int(signal_peptide))
@@ -69,9 +69,6 @@ def generate_hypotheses(signal_peptide: int, hint: str | None = None) -> list[Nu
     raw: list[NumberingHypothesis] = [
         NumberingHypothesis("sequential", 0, SCHEME_DESCRIPTIONS["sequential"]),
         NumberingHypothesis("mature", sp, SCHEME_DESCRIPTIONS["mature"]),
-        NumberingHypothesis("mature_plus1", sp + 1, SCHEME_DESCRIPTIONS["mature_plus1"]),
-        NumberingHypothesis("minus1", -1, SCHEME_DESCRIPTIONS["minus1"]),
-        NumberingHypothesis("plus1", 1, SCHEME_DESCRIPTIONS["plus1"]),
     ]
 
     hint_hypothesis = parse_hint(hint)
