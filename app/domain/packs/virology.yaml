@@ -31,6 +31,11 @@ extraction_rules:
     mutant derived from that parent. The parent isolate is the neutral/reference side; the engineered
     mutant carrying the substitution is the mutant side.
   - >-
+    For recombinant virus strains which is used as the wildtype control, make sure to use the original 
+    pandemic strain designation used. Do NOT return recombinant virus names, experimental constructs, or 
+    laboratory-generated mutant names as the reference strain, instead identify the original parental strain 
+    from which it was constructed and return that strain's full name.
+  - >-
     When a mutation is characterized by comparing a parent virus and a mutant virus, the parent's strain
     is the strain for the neutral (reference) amino acid and the mutant's strain is the strain for the
     substituted amino acid. If both sides share one strain background, report that strain for both.
@@ -45,3 +50,38 @@ extraction_rules:
   - >-
     Year values attached to a strain designation (e.g. /2009) belong to that strain, not to a separate
     year field, unless the paper reports the year of isolation separately.
+  - >-
+    Effect direction: in every record also output the key effect_direction, exactly one of
+    negative, positive, neutral or unknown, judged from the sentence that reports the
+    substitution. negative means the article shows the substitution harms the activity
+    under study or favours the pathogen, for example reduced antibody binding or
+    neutralisation (antigenic escape), a lower HI titre, drug resistance, or increased
+    virulence. positive means the article shows it is beneficial, restores activity, or
+    reduces or reverses a negative effect. neutral means the article tested it and found no
+    effect. unknown means the article states no direction. Use unknown rather than guessing.
+  - >-
+    Neutral_AA and Negative_AA are assigned by code from the mutation and the
+    effect_direction label. Do not raise issues about them.
+identity_roles:
+  - role: mutation
+    field_patterns: ['(?i)^mutations?$', '(?i)^substitutions?$']
+  - role: protein
+    field_patterns: ['(?i)^protein$', '(?i)^gene$']
+  - role: subtype
+    field_patterns: ['(?i)^sub_?type$', '(?i)^serotype$']
+  # - role: background_strain
+  #   field_patterns: ['(?i)^strain_?neutral$', '(?i)^(wild_?type|background|parent(al)?|reference)_?strain$']
+  # - role: numbering
+  #   field_patterns: ['(?i)^numbering(_?scheme)?$', '(?i)^aa_?numbering$', '(?i)^position_?numbering$']
+post_processors: [residue_pair_by_direction]
+glossary_roles:
+  - role: strain_neutral
+    field_patterns: ['(?i)^strain_?neutral$', '(?i)^(wild_?type|background|parent(al)?|reference)_?strain$']
+  - role: subtype
+    field_patterns: ['(?i)^sub_?type$', '(?i)^serotype$']
+  - role: numbering
+    field_patterns: ['(?i)^numbering(_?scheme)?$', '(?i)^aa_?numbering$', '(?i)^position_?numbering$']
+field_roles:
+  mutation: ['(?i)^mutations?$']
+  neutral_residue: ['(?i)^neutral_?aa$']
+  negative_residue: ['(?i)^negative_?aa$']
