@@ -627,8 +627,6 @@ class MutationMapper:
             base.error = "no group context"
             return base
 
-        base.warnings.extend(context.warnings)
-
         if context.reference is None:
             base.status = Status.NO_REFERENCE.value
             base.error = context.failure_reason
