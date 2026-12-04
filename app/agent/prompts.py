@@ -53,7 +53,8 @@ AGENTIC_ACTION_HELP = {
     ),
     "review": (
         '"review": independent fresh-context reviewer gives per-record verdicts\n'
-        "(accept/flag/reject). args: {}"
+        "(accept/flag/reject). After a post-review re-extract, review is forced by the\n"
+        "router and runs automatically. args: {}"
     ),
     "finish": (
         '"finish": finalize the run — verified clean records are accepted; flagged or unverifiable\n'
@@ -76,7 +77,8 @@ AGENTIC_DECIDE_SHAPE = (
     "- Choose ONLY an action from the LEGAL list; anything else is rejected.\n"
     "- A wrong or unsupported value -> repair (clear/delete), NOT a full re-extract.\n"
     "- If records_deleted_last_repair > 0, the last repair deleted record(s); if the text\n"
-    "  still supports them, choose extract to rebuild the record set.\n"
+    "  still supports them, choose extract to rebuild the record set. Note: a rebuild after\n"
+    "  review triggers a mandatory second review before finish.\n"
     "- A value the text does not state stays null — never guess.\n"
     "- Do not repeat an action that returned the same result twice; pick a different tool.\n"
     "- Choose finish once records are complete and every open issue is either resolved or\n"
@@ -234,6 +236,88 @@ def agentic_repair_user(
     parts.append(json.dumps(records, ensure_ascii=False, default=str))
     parts.append("Source text:\n" + text)
     parts.append(AGENTIC_REPAIR_SHAPE)
+    return "\n".join(parts)
+
+
+AGENTIC_GLOSSARY_SYSTEM = (
+    "You are a terminology specialist reading a scientific paper. Your task is to build a\n"
+    "glossary of abbreviated or shorthand names the paper introduces for canonical entities:\n"
+    "virus strains, proteins, subtypes, serotypes, numbering schemes, and similar domain\n"
+    "identifiers. Record each abbreviation exactly as the paper uses it, paired with the\n"
+    "full canonical form exactly as the paper states it. Return only the JSON object."
+)
+
+AGENTIC_GLOSSARY_SHAPE = (
+    'Respond ONLY with a single flat JSON object: {"abbreviated_form": "canonical_form", ...}\n'
+    "Rules:\n"
+    "- Include only terms where the paper explicitly equates the short form with a full form\n"
+    '  (e.g. "A/Victoria/361/2011 (Vic)" → {"Vic": "A/Victoria/361/2011"}).\n'
+    "- Do not map a term onto itself; do not invent mappings the paper does not state.\n"
+    "- If the paper uses no relevant abbreviations, return an empty object: {}\n"
+    "- Both keys and values must be plain strings."
+)
+
+
+def agentic_glossary_user(
+    context: ExtractionContext,
+    text: str,
+    glossary_field_names: list[str],
+    paper_title: str,
+) -> str:
+    name_set = set(glossary_field_names)
+    targeted = [f"- {f.name}: {f.description}" for f in context.fields if f.name in name_set]
+    parts = [
+        f"Paper title: {paper_title}",
+        "Fields that may contain abbreviated values:",
+        "\n".join(targeted) if targeted else "(none specified)",
+        rules_lines(context),
+        "Source text:\n" + text,
+        AGENTIC_GLOSSARY_SHAPE,
+    ]
+    return "\n".join(parts)
+
+
+AGENTIC_GLOSSARY_RESOLVE_SYSTEM = (
+    "You apply a glossary of abbreviations to extracted records. For each record, check whether\n"
+    "any of the specified field values is an abbreviated shorthand that the glossary defines.\n"
+    "Use judgment: only flag a value for replacement when it is clearly a shorthand (e.g. a\n"
+    "nickname like 'Vic' for 'A/Victoria/361/2011'). Never expand a value that already looks\n"
+    "canonical — if a value appears in the glossary both as a key and as a value, leave it alone.\n"
+    "Return only corrections where you are confident the current value is the abbreviated form."
+)
+
+AGENTIC_GLOSSARY_RESOLVE_SHAPE = (
+    "Respond ONLY with a single flat JSON object of this exact shape:\n"
+    '{"corrections": [{"record_id": "rN", "field": "FieldName", "value": "canonical_form"}]}\n'
+    "Rules:\n"
+    "- Include only records and fields where the current value is an abbreviated shorthand.\n"
+    "- The value must be the canonical form from the glossary — copy it exactly.\n"
+    "- If no values need expanding, return an empty corrections list: {\"corrections\": []}"
+)
+
+
+def agentic_glossary_resolve_user(
+    context: ExtractionContext,
+    records: list[dict],
+    glossary: dict,
+    glossary_field_names: list[str],
+) -> str:
+    import json as _json
+
+    name_set = set(glossary_field_names)
+    compact = [
+        {"record_id": r.get("record_id"), **{f: r.get(f) for f in name_set if r.get(f) not in (None, "")}}
+        for r in records
+    ]
+    parts = [
+        f"End goal: {context.goal}",
+        "Glossary (abbreviated_form → canonical_form):",
+        _json.dumps(glossary, ensure_ascii=False),
+        "Fields being checked: " + ", ".join(glossary_field_names),
+        "Records (only the relevant fields shown):",
+        _json.dumps(compact, ensure_ascii=False),
+        AGENTIC_GLOSSARY_RESOLVE_SHAPE,
+    ]
     return "\n".join(parts)
 
 
