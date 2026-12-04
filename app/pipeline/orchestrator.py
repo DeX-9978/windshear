@@ -15,7 +15,7 @@ from app.models import (
     RunStatus,
     now_iso,
 )
-from app.pipeline import persistence
+from app.pipeline import filestore, persistence
 from app.pipeline.state import RunState
 from app.sources import pubmed
 
@@ -70,6 +70,10 @@ async def execute_run(state: RunState) -> None:
         # Domain extraction rules ride on the context as a private attribute so
         # every prompt builder can inject them without changing signatures.
         context._domain_extraction_rules = state.domain_extraction_rules
+        await _resolve_identity(state, context)
+        from app.agent import derive
+
+        context._domain_post_processors = derive.resolve_post_processors(context, state.domain)
         fetch_sem = asyncio.Semaphore(state.settings.fetch_concurrency)
         log.info("processing %d paper(s)", len(state.papers))
         for paper in state.papers:
@@ -260,7 +264,39 @@ async def execute_run(state: RunState) -> None:
             "run", "fail", f"run failed: {state.result.error}", severity="error"
         )
     finally:
+        try:
+            await asyncio.to_thread(filestore.zip_run_dir, run_id)
+        except Exception as exc:  # noqa: BLE001 - zipping must never mask the run result
+            log.error("failed to zip run dir run_id=%s: %s: %s", run_id, type(exc).__name__, exc)
         set_run_id(None)
+
+
+async def _resolve_identity(state: RunState, context: ExtractionContext) -> None:
+    """Fix the identity key for this run and tell the caller how it was chosen."""
+    from app.domain.domains import resolve_identity_fields
+
+    fields, source = resolve_identity_fields(context, state.domain)
+    if source in ("flag", "pack"):
+        context.identity_fields = fields
+    warn = source == "default" and context.multi_record and len(context.fields) > 1
+    log.log(
+        30 if warn else 20,
+        "identity fields=%s source=%s",
+        fields,
+        source,
+    )
+    await state.emitter.emit(
+        "run",
+        "identity",
+        f"identity fields {fields} (from {source})"
+        + (
+            "; single-field key, so records that differ only in other fields will be merged"
+            if warn
+            else ""
+        ),
+        context={"fields": fields, "source": source},
+        severity="warn" if warn else "info",
+    )
 
 
 class _Cancelled(Exception):
@@ -523,7 +559,6 @@ async def _write_dataset(state: RunState) -> None:
     rowids = await asyncio.to_thread(
         dataset_store.write_records, state.dataset_name, field_names, rows
     )
-    state.dataset_rowids = rowids
     state.dataset_row_keys = [
         (row["external_id"], row["record_index"]) for row in rows
     ]
