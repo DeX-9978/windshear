@@ -56,6 +56,16 @@ const ALIGNMENT_OUTPUT_FIELDS = [
   "global_mutation_3letter", "accession", "identity", "coverage", "confidence", "warnings",
 ];
 const ALIGNMENT_MAP_ROLES = ["mutation", "protein", "subtype", "neutral_strain", "numbering_hint"];
+// Field names that obviously fill each role, used to pre-select a dropdown the user has
+// not touched. Without this, a field such as `numbering` is extracted but never reaches
+// the mapper, which then infers numbering without the one hint the paper provided.
+const ALIGNMENT_ROLE_GUESS = {
+  mutation: /^mutations?$/i,
+  protein: /^protein$/i,
+  subtype: /^sub_?type$/i,
+  neutral_strain: /^strain_?neutral$/i,
+  numbering_hint: /^numbering(_?hint)?$/i,
+};
 
 function refreshAlignmentMapOptions() {
   const names = new Set();
@@ -78,6 +88,14 @@ function refreshAlignmentMapOptions() {
       select.appendChild(opt);
     }
     if ([...select.options].some((o) => o.value === previous)) select.value = previous;
+    if (!select.dataset.listening) {
+      select.dataset.listening = "1";
+      select.addEventListener("change", () => { select.dataset.userSet = "1"; });
+    }
+    if (!select.value && !select.dataset.userSet) {
+      const guess = [...names].find((n) => ALIGNMENT_ROLE_GUESS[role].test(n));
+      if (guess) select.value = guess;
+    }
   }
 }
 
@@ -183,10 +201,8 @@ async function api(method, url, body, isForm) {
 async function checkHealth() {
   try {
     const h = await api("GET", "/api/health");
-    const ok = h.db_ok;
     $("health").innerHTML =
-      `db: <span class="${ok ? "ok" : "bad"}">${ok ? "ok" : "error"}</span>` +
-      ` · llm: <span class="${h.llm_configured ? "ok" : "bad"}">${h.llm_configured ? "configured" : "NOT configured"}</span>`;
+      `llm: <span class="${h.llm_configured ? "ok" : "bad"}">${h.llm_configured ? "configured" : "NOT configured"}</span>`;
   } catch (e) {
     $("health").textContent = "health check failed";
   }
