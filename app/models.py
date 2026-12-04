@@ -34,6 +34,9 @@ DATASET_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 class ExtractionField(BaseModel):
     name: str
     description: str
+    # Marks a field as part of the record's identity (what makes one instance
+    # distinct). Equivalent to listing it in ExtractionContext.identity_fields.
+    identity: bool = False
 
 
 class ExtractionContext(BaseModel):
@@ -71,9 +74,18 @@ class ExtractionContext(BaseModel):
         return self
 
     def identity_field_names(self) -> list[str]:
-        """Fields that make an instance unique; defaults to the first field."""
+        """Fields that make an instance unique.
+
+        An explicit ``identity_fields`` list wins, then fields flagged
+        ``identity=True``, then the first field. Domain-pack roles are resolved
+        by :func:`app.domain.domains.resolve_identity_fields` before a run starts
+        and written into ``identity_fields``.
+        """
         if self.identity_fields:
             return list(self.identity_fields)
+        flagged = [f.name for f in self.fields if f.identity]
+        if flagged:
+            return flagged
         return [self.fields[0].name]
 
 
