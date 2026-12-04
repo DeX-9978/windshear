@@ -16,7 +16,7 @@
 - Virology domain knowledge auto-injected into prompts when detected (extensible pack system).
 - Proven LangGraph decide-loop engine with step budgets, loop protection, accept gate, terminal reviewer.
 - JSON output with per-paper best-effort records + status (`accepted` / `rejected` / `force_stopped` / `failed`).
-- Pre-registered datasets: separate API creates a named SQLite table; a run opts in via `dataset_name`.
+- Pre-registered datasets: separate API creates a named dataset (TSV + meta.json under `output/datasets/`); a run opts in via `dataset_name`.
 - Event stream + LLM usage counters so the driving agent can monitor progress.
 - Minimal test page (PDF upload + query form + JSON viewer) — testing only, the chatbot is the real frontend.
 
@@ -60,7 +60,7 @@ flowchart TB
     QC --> FIN
     FIN --> OUT["RunResult JSON<br/>per-paper status + records"]
     OUT --> DS["dataset_store<br/>(optional, pre-registered)"]
-    ORCH --> EV["events (in-memory + SQLite)"]
+    ORCH --> EV["events (in-memory + events.jsonl)"]
     EV --> API["GET /api/runs/{id}, /events"]
 ```
 
@@ -76,7 +76,6 @@ windshear/
 │   ├── main.py                  # FastAPI app, startup, routers, test-page mount
 │   ├── config.py                # .env loading + all settings
 │   ├── models.py                # Pydantic request/response/domain models
-│   ├── db.py                    # SQLite schema init + retention sweep
 │   ├── pdf_text.py              # PyMuPDF extraction + upload validation
 │   ├── llm/
 │   │   ├── client.py            # OpenAI-compatible chat client + usage counters
@@ -95,10 +94,11 @@ windshear/
 │   │   └── ranker.py            # LLM relevance ranking over PubMed results
 │   ├── pipeline/
 │   │   ├── state.py             # RunState (record + emitter + cancel)
-│   │   ├── events.py            # EventEmitter (in-memory ring + SQLite)
+│   │   ├── events.py            # EventEmitter (in-memory ring + events.jsonl)
 │   │   ├── registry.py          # in-memory run registry + asyncio tasks
-│   │   ├── persistence.py       # runs/papers/events/llm_calls/agent_steps writers
-│   │   ├── dataset_store.py     # pre-registered dataset tables
+│   │   ├── filestore.py         # file-based storage core (TSV/JSON/JSONL/zip)
+│   │   ├── persistence.py       # run.json/papers.tsv/events.jsonl/agent_steps.jsonl writers
+│   │   ├── dataset_store.py     # pre-registered datasets (TSV + meta.json)
 │   │   └── orchestrator.py      # top-level orchestration per run
 │   ├── api/
 │   │   ├── runs.py              # run endpoints
@@ -143,9 +143,8 @@ python-multipart
 | `EXTRACTION_CHUNK_OVERLAP` | `1500` | overlap between chunks |
 | `THINKING_MAX_TOKENS_BONUS` | `12000` | extra max_tokens headroom |
 | `UPLOAD_MAX_BYTES` | `52428800` | 50 MB per uploaded PDF |
-| `DB_PATH` | `./extraction.db` | SQLite main database |
-| `LOG_DIR` | `./logs` | run logs, `agent/{run_id}.log` |
-| `EVENT_RETENTION_DAYS` | `30` | retention sweep |
+| `LOG_DIR` | `./logs` | run logs, `agent/{run_id}.log`; output root is `<LOG_DIR>/../output` |
+| `EVENT_RETENTION_DAYS` | `30` | retention sweep for zipped runs |
 
 ---
 
@@ -283,7 +282,7 @@ Validation rules: `RunRequest.query` non-empty; `context.fields` non-empty; fiel
 | `GET` | `/api/datasets/{name}/alignment-template` | Saved default template (`{name, alignment_template}`; `null` when unset). |
 | `PUT` | `/api/datasets/{name}/alignment-template` | Validate + save a template as the dataset default. |
 | `DELETE` | `/api/datasets/{name}/alignment-template` | Clear the saved template. |
-| `GET` | `/api/health` | `{status, llm_configured, db_ok}`. |
+| `GET` | `/api/health` | `{status, llm_configured}`. |
 
 **Example query run**
 ```json
@@ -323,68 +322,30 @@ Errors: `400` validation (missing query/context, bad PDF, unknown dataset), `404
 
 ---
 
-## 7. Database schema (SQLite, `db.py`)
+## 7. Storage layout (file-based, `filestore.py`)
 
-```sql
-CREATE TABLE IF NOT EXISTS runs (
-    run_id TEXT PRIMARY KEY,
-    status TEXT NOT NULL,
-    input_type TEXT NOT NULL,            -- query | pdf
-    query TEXT,
-    reformulated_query TEXT,
-    context TEXT NOT NULL,               -- JSON ExtractionContext
-    dataset_name TEXT,
-    domain TEXT,
-    total_papers INTEGER DEFAULT 0,
-    total_records INTEGER DEFAULT 0,
-    error TEXT,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    completed_at TIMESTAMP,
-    duration_ms INTEGER
-);
-CREATE TABLE IF NOT EXISTS papers (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    run_id TEXT REFERENCES runs(run_id) ON DELETE CASCADE,
-    external_id TEXT NOT NULL,
-    title TEXT, authors TEXT, year INTEGER, source TEXT, doi TEXT, url TEXT,
-    status TEXT, stop_reason TEXT,
-    records TEXT,                        -- JSON array
-    triage_reason TEXT, error TEXT,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-CREATE TABLE IF NOT EXISTS events (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    run_id TEXT REFERENCES runs(run_id) ON DELETE CASCADE,
-    stage TEXT NOT NULL, event_type TEXT NOT NULL, message TEXT NOT NULL,
-    paper_external_id TEXT, context TEXT, severity TEXT DEFAULT 'info',
-    timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-CREATE TABLE IF NOT EXISTS agent_steps (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    run_id TEXT REFERENCES runs(run_id) ON DELETE CASCADE,
-    paper_external_id TEXT, step_type TEXT, step_num INTEGER, job_step_num INTEGER,
-    action TEXT, tool_args TEXT, tool_result_summary TEXT, reasoning_text TEXT,
-    duration_ms INTEGER, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-CREATE TABLE IF NOT EXISTS llm_calls (          -- only when log_prompts=true
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    run_id TEXT REFERENCES runs(run_id) ON DELETE CASCADE,
-    paper_external_id TEXT, call_type TEXT, chunk_index INTEGER, record_index INTEGER, field_name TEXT,
-    system_prompt TEXT, user_prompt TEXT, raw_response TEXT,
-    duration_ms INTEGER, error TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-CREATE TABLE IF NOT EXISTS datasets (
-    name TEXT PRIMARY KEY,
-    description TEXT,
-    fields TEXT NOT NULL,                -- JSON [{name, description}]
-    metadata_fields TEXT NOT NULL,       -- JSON array
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
+There is no database. All persistence is plain files under `output/` (resolved as `<LOG_DIR>/../output`):
+
+```
+output/
+├── <run_id>/                    # live run dir, removed after zipping
+│   ├── run.json                 # one run row (status, counts, timestamps, ...)
+│   ├── papers.tsv               # one row per paper; records cell = JSON array
+│   ├── events.jsonl             # one JSON object per line; line number = event id
+│   └── agent_steps.jsonl        # one JSON object per agent step
+├── <run_id>.zip                 # zipped at terminal state; arcname <run_id>/<file>
+└── datasets/
+    ├── <name>.tsv               # header = sanitized field names + metadata columns
+    └── <name>.meta.json         # {name, description, fields, metadata_fields,
+                                 #  created_at, alignment_template}
 ```
 
-Dataset record tables are created lazily on first write: table name `ds_{name}`, columns = sanitized field names (`[^A-Za-z0-9_]` → `_`) as `TEXT` + metadata columns (`external_id TEXT, title TEXT, year INTEGER, doi TEXT, run_id TEXT, record_index INTEGER, extracted_at TEXT`). Columns are additive-only (`ALTER TABLE ADD COLUMN` when new fields appear). Retention sweep deletes `events`/`llm_calls` older than `EVENT_RETENTION_DAYS`.
-
-All SQLite access from async code goes through `asyncio.to_thread` (routes and the graph are async; SQLite is sync).
+- `papers.tsv` cells are TSV-escaped (tab/newline → `\t`/`\n`, backslash doubled); the `records` cell holds a JSON array of extracted records.
+- `events.jsonl` line numbers double as event ids, so the `since` cursor keeps working.
+- Full LLM transcripts live in `logs/agent/{run_id}.log` (written by the LLM client); there is no `llm_calls` table.
+- Dataset TSV columns are sanitized field names (`[^A-Za-z0-9_]` → `_`) plus metadata columns (`external_id, title, year, doi, record_index, extracted_at`). Alignment results are merged by `(external_id, record_index)` key and appended as `alignment_{column}` columns.
+- Retention sweep (`EVENT_RETENTION_DAYS`) deletes zipped runs older than the cutoff.
+- All file access from async code goes through `asyncio.to_thread` (routes and the graph are async; file I/O is sync).
 
 ---
 
@@ -671,7 +632,7 @@ Sequential per-paper processing bounds LLM concurrency; fetches for the query pa
 ---
 
 ## 9. Datasets (`pipeline/dataset_store.py`, `api/datasets.py`)
-- `POST /api/datasets` validates name (`[a-zA-Z0-9_-]{1,64}`), creates the `datasets` registry row; the record table `ds_{name}` is created lazily on first write (or eagerly — either is fine, but do it in one place).
+- `POST /api/datasets` validates name (`[a-zA-Z0-9_-]{1,64}`), writes `<name>.meta.json` + an empty `<name>.tsv` under `output/datasets/`.
 - During a run with `dataset_name` set: only records from `accepted` papers are written, one row per record, with metadata columns; `record_index` = position within the paper; `extracted_at` = ISO timestamp. Unknown dataset → 400 at run submission. Writes happen once at end-of-run (not per paper) inside `asyncio.to_thread`.
 - `GET /api/datasets/{name}/records` returns `{name, count, records: [...]}` with `limit`/`offset`.
 
@@ -701,7 +662,7 @@ for traceability, then the `seq_alignment` mapper runs (MAFFT preflight, NCBI
 cache, background resolution) with artifacts (JSON/CSV/log) under the same dir.
 Results merge as `alignment_{column}` keys into the run-JSON records (blank for
 unmapped records) and as `alignment_{column}` TEXT columns on the dataset rows
-via `ensure_alignment_columns` / `update_alignment_results`. The `seq_alignment`
+via `update_alignment_results` (merged by `(external_id, record_index)` key). The `seq_alignment`
 logger level is set from the template's `log_level` before the per-run file
 handler is attached, so `mapper_{run_id}.jsonl` is populated. A shared,
 human-readable `logs/sequence_alignment/alignment.log` also accumulates every
@@ -739,7 +700,7 @@ or `--no-alignment` (force off); the run summary prints the alignment status lin
 ---
 
 ## 10. Events & observability
-- `EventEmitter` keeps an in-memory list per run (cap 2000) mirrored onto `RunResult.events`-adjacent state and persists every event row to SQLite.
+- `EventEmitter` keeps an in-memory list per run (cap 2000) mirrored onto `RunResult.events`-adjacent state and appends every event to `events.jsonl` (line number = event id).
 - Stages emitted: `query` (reformulation), `rank` (pool size, picks + reasons), `fetch` (per-attempt debug lines, success/failure), `extract` (per-call success/failure, record counts), `critique` (confidence, field issues), `agent` (every decide action + reasoning, budget events), `dataset` (rows written), `run` (start/complete/fail/cancel).
 - LLM usage counters (calls/tokens/duration) attached to `RunResult` by the API layer from `llm/client.py`.
 - `logs/agent/{run_id}.log`: human-readable block log of every raw LLM response (decide/extract/critique/reviewer) — uncapped, for debugging.
@@ -763,7 +724,7 @@ No framework, no build step, no styling framework beyond minimal CSS.
 
 ## 12. Build order
 
-1. **Scaffold** — package layout, `requirements.txt`, `config.py`, `db.py`, `main.py` with health endpoint; boot check.
+1. **Scaffold** — package layout, `requirements.txt`, `config.py`, `main.py` with health endpoint; boot check.
 2. **LLM plumbing** — `llm/client.py`, `llm/parsers.py`, `llm/chunking.py`; unit-test parsing against fenced/truncated/think-block samples.
 3. **Models + registry + events** — `models.py`, `pipeline/state.py`, `events.py`, `registry.py`, `persistence.py`.
 4. **Domain system** — `domain/domains.py`, `packs/virology.yaml`; test detection.
@@ -781,13 +742,13 @@ No framework, no build step, no styling framework beyond minimal CSS.
 - Boot: `uvicorn app.main:app` → `/api/health` OK.
 - PDF run: upload 1–2 real article PDFs → run completes; JSON shows per-paper records; `_reviewer_verdict` present.
 - Query run: real PubMed query → ranking event shows picks with reasons; fetch failures backfilled; ≤ N papers extracted.
-- Dataset: register → run with `dataset_name` → rows in `ds_{name}`; unknown name → 400.
+- Dataset: register → run with `dataset_name` → rows in `output/datasets/<name>.tsv`; unknown name → 400.
 - Alignment: enable with a template → run completes → `alignment_*` keys in run-JSON
   records, `alignment_*` columns in the dataset, mapper artifacts under
   `cache/alignment/{run_id}/`, `RunResult.alignment` summary populated; disabled run
   → no alignment keys.
 - Cancel mid-run → status `cancelled`, no further LLM calls.
-- `log_prompts=true` run → `llm_calls` rows populated.
+- `log_prompts=true` run → full prompts/responses in `logs/agent/{run_id}.log`.
 - Loop protection: force a low-quality extraction (tiny max_tokens) → budget exhaustion → accepted with `finish_reason="step budget exhausted (N steps)"` and best-effort records.
 
 ---
@@ -801,12 +762,12 @@ No framework, no build step, no styling framework beyond minimal CSS.
 6. **Mutual exclusion**: a run is either PDF or query, never both.
 7. **Event stream + usage counters** kept so the driving agent can monitor/steer.
 8. **Cancellation** kept (cooperative, checked between papers and steps).
-9. **Run history** persisted (runs/papers/events/llm_calls) with retention sweep.
+9. **Run history** persisted as files (run.json/papers.tsv/events.jsonl/agent_steps.jsonl, zipped at terminal state) with retention sweep.
 10. **MCP auth** deferred to Phase 2; API is unauthenticated local HTTP until then.
 11. **Domain packs** are generic YAML; virology is the first pack; detection is automatic.
 12. **Best-effort output**: rejected/force-stopped papers keep their records in the JSON with status + error.
 13. **No curation**: reviewer verdicts are stamped into the JSON output only; dataset writes are append-only.
-14. **No migration** of stormcutter data; fresh schema.
+14. **No migration** of stormcutter data; fresh file layout.
 15. **Verify-then-normalize order**: anti-hallucination verification runs on the raw extracted values first (checks what the LLM actually produced against the full text); deterministic normalization runs only on records that passed verification.
 16. **Single extraction path**: Approach A (single long-context pipeline) was removed; the LangGraph decide-loop agent (`app/agent/`) is the only extraction engine, and `run_round.py --approach` remains only as a dataset-naming convention.
 
