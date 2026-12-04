@@ -181,7 +181,6 @@ class MapperConfig:
     """All tunables for a mapper run."""
 
     # --- paths -----------------------------------------------------------
-    db_path: Path = field(default_factory=lambda: BASE_DIR / "extraction.db")
     global_reference_path: Path = field(default_factory=lambda: MODULE_DIR / "references" / "global_reference.fasta")
     subtype_reference_path: Path = field(default_factory=lambda: MODULE_DIR / "references" / "subtype_reference.fasta")
     cache_dir: Path = field(default_factory=lambda: BASE_DIR / "cache" / "ncbi")
@@ -227,7 +226,6 @@ class MapperConfig:
         _load_dotenv(Path(env_file) if env_file else BASE_DIR / ".env")
 
         cfg = cls(
-            db_path=Path(_env_str("MAPPER_DB_PATH", str(BASE_DIR / "extraction.db")) or ""),
             global_reference_path=Path(
                 _env_str("MAPPER_GLOBAL_REFERENCE", str(MODULE_DIR / "references" / "global_reference.fasta")) or ""
             ),
@@ -260,7 +258,6 @@ class MapperConfig:
     def _apply_json(self, path: Path) -> None:
         data = json.loads(path.read_text(encoding="utf-8"))
         path_fields = {
-            "db_path",
             "global_reference_path",
             "subtype_reference_path",
             "cache_dir",
@@ -287,7 +284,7 @@ class MapperConfig:
     def echo(self) -> dict[str, Any]:
         """Config snapshot for the run summary, with secrets redacted."""
         data = asdict(self)
-        for key in ("db_path", "global_reference_path", "subtype_reference_path", "cache_dir", "output_dir", "log_dir"):
+        for key in ("global_reference_path", "subtype_reference_path", "cache_dir", "output_dir", "log_dir"):
             data[key] = str(data[key])
         if data.get("ncbi_api_key"):
             data["ncbi_api_key"] = "***"
@@ -296,8 +293,6 @@ class MapperConfig:
     def validate(self) -> list[str]:
         """Return a list of human-readable problems; empty means valid."""
         problems: list[str] = []
-        if not self.db_path.is_file():
-            problems.append(f"db_path does not exist: {self.db_path}")
         if not self.global_reference_path.is_file():
             problems.append(f"global_reference_path does not exist: {self.global_reference_path}")
         if not self.subtype_reference_path.is_file():
