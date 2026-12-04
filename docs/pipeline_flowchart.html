@@ -342,8 +342,9 @@
     <div class="meta">
       <span class="chip o">FastAPI + LangGraph</span>
       <span class="chip">PubMed / PMC / Europe PMC / Unpaywall</span>
-      <span class="chip b">SQLite (WAL)</span>
+      <span class="chip b">File store (TSV/JSON/JSONL + zip)</span>
       <span class="chip g">Optional MAFFT alignment</span>
+      <span class="chip">Glossary &amp; derive post-processors</span>
     </div>
   </header>
 
@@ -455,13 +456,18 @@
             </div>
           </div>
 
+          <div class="node" id="n-glossary">
+            <div class="node-title">Glossary extraction</div>
+            <div class="node-sub">1 LLM call &middot; {abbrev&rarr;canonical} &middot; fail-soft</div>
+          </div>
+
           <div class="node" id="n-decide">
             <div class="node-title">decide</div>
             <div class="node-sub">LLM picks next action + args</div>
           </div>
 
           <div class="node diamond" id="n-route">
-            <span class="diamond-label">route_after_decide<small>pure routing</small></span>
+            <span class="diamond-label">route_after_decide<small>forced_review &middot; pure routing</small></span>
           </div>
 
           <div class="row">
@@ -469,18 +475,18 @@
               <div class="node-title">Toolbox</div>
               <div class="node-sub">
                 <code>extract</code> <code>critique</code> <code>repair</code><br>
-                <code>review</code> <code>lookup</code>
+                <code>review_repair</code> <code>lookup</code>
               </div>
             </div>
             <div class="node" id="n-finalize">
               <div class="node-title">finalize</div>
-              <div class="node-sub">accept / quarantine</div>
+              <div class="node-sub">accept / quarantine &middot; generation check</div>
             </div>
           </div>
 
           <div class="node" id="n-auto">
             <div class="node-title">Auto-checks</div>
-            <div class="node-sub">drop deleted &middot; dedupe &middot; re-stamp <code>r1..rN</code></div>
+            <div class="node-sub">drop deleted &middot; dedupe &middot; post-processors &middot; re-stamp <code>r1..rN</code></div>
           </div>
 
           <div class="node" id="n-quote">
@@ -508,6 +514,8 @@
             <div class="node-sub">
               invalid streak &ge; 2 &rarr; force critique<br>
               repair stalls &ge; 2 &rarr; drop issues<br>
+              critique rounds &ge; max (2) &rarr; cap critique<br>
+              same-tool streak &ge; 2 &rarr; remove from legal<br>
               budget spent &rarr; finalize
             </div>
           </div>
@@ -517,7 +525,7 @@
 
       <!-- ================= LANE 3 ================= -->
       <div class="lane" data-lane="3">
-        <div class="lane-head">Persist &amp; Align<small>SQLite &middot; dataset &middot; mapper</small></div>
+        <div class="lane-head">Persist &amp; Align<small>file store &middot; dataset &middot; mapper</small></div>
         <div class="lane-body">
 
           <div class="node" id="n-persist">
@@ -560,8 +568,8 @@
           </div>
 
           <div class="node" id="n-db">
-            <div class="node-title">SQLite commit</div>
-            <div class="node-sub">runs &middot; papers &middot; events &middot; llm_calls</div>
+            <div class="node-title">Write run files</div>
+            <div class="node-sub">run.json &middot; papers.tsv &middot; events.jsonl &rarr; zip</div>
           </div>
 
         </div>
@@ -727,14 +735,14 @@
     <h3>Lane 2 &mdash; Per-Paper Agent</h3>
 
     <article class="step">
-      <h4>8. Agent bootstrap &amp; pre-check <em>n-agent &rarr; n-hastext</em></h4>
+      <h4>8. Agent bootstrap, identity resolution &amp; pre-checks <em>n-agent &rarr; n-hastext &rarr; n-glossary</em></h4>
       <dl>
         <dt>Does</dt>
-        <dd>Builds a LangGraph <code>StateGraph</code> per paper with nodes <code>decide</code> &rarr; <code>route_after_decide</code> &rarr; <code>tool_execute</code> | <code>review_repair</code> | <code>finalize</code> | <code>END</code>. Papers are processed sequentially. A paper with no full text short-circuits to <code>FAILED: no_full_text</code> without spending a single LLM call.</dd>
+        <dd>Before the paper loop starts the orchestrator calls <code>_resolve_identity</code> (4-tier: explicit &rarr; flag &rarr; pack &rarr; default) and <code>derive.resolve_post_processors</code> to match the domain pack's deterministic processors against this run's field names. Per paper: a LangGraph <code>StateGraph</code> is built (<code>decide</code> &rarr; <code>route_after_decide</code> &rarr; <code>tool_execute</code> | <code>review_repair</code> | <code>finalize</code> | <code>END</code>). A paper with no full text short-circuits to <code>FAILED: no_full_text</code>. If <code>GLOSSARY_ENABLED</code> is true and the domain pack declares <code>glossary_roles</code>, a single LLM call scans the full text to build an <code>{abbreviation: canonical}</code> map before the decide loop starts.</dd>
         <dt>Code</dt>
-        <dd><code>app/agent/extraction_agent.py</code> &mdash; <code>_build_graph</code>, <code>run_paper_agent</code></dd>
+        <dd><code>app/agent/extraction_agent.py</code> &mdash; <code>_build_graph</code>, <code>run_paper_agent</code>; <code>app/agent/glossary.py</code> &mdash; <code>agentic_glossary</code>; <code>app/domain/domains.py</code> &mdash; <code>resolve_identity_fields</code>; <code>app/agent/derive.py</code> &mdash; <code>resolve_post_processors</code></dd>
         <dt>Defaults</dt>
-        <dd><code>AGENT_MAX_STEPS_PER_PAPER</code> &mdash; code default <b>15</b>, active <code>.env</code> <b>20</b>. Graph <code>recursion_limit = max_steps * 2 + 10</code>.</dd>
+        <dd><code>AGENT_MAX_STEPS_PER_PAPER</code> &mdash; code default <b>15</b>, active <code>.env</code> <b>20</b>. Graph <code>recursion_limit = max_steps * 2 + 10</code>. <code>GLOSSARY_ENABLED = true</code> &middot; <code>GLOSSARY_TEXT_LIMIT = 20000</code>.</dd>
       </dl>
     </article>
 
@@ -742,9 +750,9 @@
       <h4>9. decide <em>n-decide</em></h4>
       <dl>
         <dt>Does</dt>
-        <dd>One LLM call that chooses the next action plus its arguments from the legal set. The legal set is recomputed every turn: <code>["lookup","critique","repair","review","finish"]</code>, with <code>extract</code> prepended while no records exist, <code>review</code> removed once it has been used, and the whole set collapsed to <code>["critique","finish"]</code> when a forced critique is pending.</dd>
+        <dd>One LLM call that chooses the next action plus its arguments from the legal set. The legal set is recomputed every turn: <code>["lookup","critique","repair","review","finish"]</code>, with <code>extract</code> prepended while no records exist or the last repair deleted content records. <code>review</code> is removed once <code>review_repair_count &ge; max_review_repair_count</code>. When a forced critique is pending the set collapses to <code>["critique","finish"]</code> (or just <code>["finish"]</code> if critique is capped). <b>Critique capping</b>: critique is blocked when <code>critique_rounds &ge; max_critique_rounds</code> (default 2), or when the last critique re-raised &ge; half the issues the previous repair had already closed. <b>Loop guard</b>: an action that returned the same result 2+ times in a row is removed from the legal set for that turn.</dd>
         <dt>Code</dt>
-        <dd><code>_decide</code>, <code>_legal_actions</code>, <code>_parse_decision</code></dd>
+        <dd><code>_decide</code>, <code>_legal_actions</code>, <code>_parse_decision</code>, <code>_critique_capped</code></dd>
       </dl>
     </article>
 
@@ -759,12 +767,15 @@
             <li><code>halt == "budget"</code> &rarr; <code>finalize</code></li>
             <li>any other <code>halt</code> &rarr; <code>END</code></li>
             <li>no decision parsed &rarr; <code>decide</code> (retry)</li>
+            <li><b>forced_review armed</b> and review cap not reached &rarr; <code>review_repair</code> (routing gate, model cannot bypass)</li>
             <li><code>finish</code> &rarr; <code>finalize</code></li>
-            <li><code>review</code> and not yet used &rarr; <code>review_repair</code></li>
+            <li><code>review</code> and review cap not reached &rarr; <code>review_repair</code></li>
             <li>illegal action &rarr; <code>decide</code></li>
             <li>otherwise &rarr; <code>tool_execute</code></li>
           </ul>
         </dd>
+        <dt>Note</dt>
+        <dd><code>forced_review</code> is armed automatically when <code>extract</code> runs after a review pass (a post-review re-extraction): the new generation must be reviewed before the model can finish, so the router intercepts the very next turn.</dd>
         <dt>Code</dt>
         <dd><code>route_after_decide</code></dd>
       </dl>
@@ -785,32 +796,32 @@
     </article>
 
     <article class="step">
-      <h4>12. critique / repair / review / lookup <em>n-tools</em></h4>
+      <h4>12. critique / repair / review_repair / lookup <em>n-tools</em></h4>
       <dl>
         <dt>critique</dt>
-        <dd>Reviews the current records against the text and returns a list of issues. <code>max_tokens=6000</code>, <code>call_type="agentic_critique"</code>.</dd>
+        <dd>Reviews the current records against the text and returns a list of issues. Bounded by <code>AGENT_MAX_CRITIQUE_ROUNDS</code> (default 2). After a repair, if critique re-raises &ge; half the issues that repair closed, the critique cap fires immediately (<code>critique_capped</code>). Delete-op issues whose evidence is not a verbatim quote from the source are silently dropped before the issue list is returned. <code>max_tokens=6000</code>, <code>call_type="agentic_critique"</code>.</dd>
         <dt>repair</dt>
-        <dd>One batched call applying <code>set</code> / <code>clear</code> / <code>delete</code> operations to fix the listed issues. Issues the model skips are treated as resolved so they are never re-offered. <code>max_tokens=6000</code>, <code>call_type="agentic_repair"</code>.</dd>
-        <dt>review</dt>
-        <dd>Final verdict per record: <code>accept</code> / <code>flag</code> / <code>reject</code>. One-shot per paper. <code>max_tokens=4000</code>, <code>call_type="agentic_review"</code>.</dd>
+        <dd>One batched call applying <code>set</code> / <code>clear</code> / <code>delete</code> operations to fix the listed issues. All adjudicated issues (including skipped ones) are removed so they are never re-offered. Closed issue keys are stored generation-prefixed so a fresh extraction generation does not accidentally suppress critique of its new records. <code>max_tokens=6000</code>, <code>call_type="agentic_repair"</code>.</dd>
+        <dt>review_repair</dt>
+        <dd>First-class node (not a standalone tool). Runs the reviewer first, then snapshots, then builds repair issues from flagged/rejected verdicts, then repairs, then re-reviews. If verdicts did not strictly improve (fewer flag + reject), the snapshot is restored. The generation of reviewed records is stamped on each record so finalization knows which generation was actually reviewed. Bounded by <code>AGENT_MAX_REVIEW_REPAIR_COUNT</code> (default 2). <code>call_type="agentic_review"</code>.</dd>
         <dt>lookup</dt>
         <dd>Deterministic, no LLM: <code>search</code> the text, <code>verify_quote</code> a span, or <code>get_record</code> by id.</dd>
-        <dt>review_repair</dt>
-        <dd>Snapshots the records, repairs everything flagged or rejected, re-reviews, and keeps the result only if the verdicts strictly improved (fewer flag + reject). Otherwise the snapshot is restored.</dd>
         <dt>Enums</dt>
         <dd><code>PROTEIN_ENUM</code> HA, NA, M1, M2, NS1, NS2, NP, PA, PB1, PB2 &middot; <code>EFFECTS_ENUM</code> Antigenic Drift, Virulence, Host Specificity Shift, Mild Drug Resistance, Strong Drug Resistance, Other &middot; <code>INTERACTION_ENUM</code> none, antibody, hostProtein, drug, nucleic_acids, other</dd>
       </dl>
     </article>
 
     <article class="step">
-      <h4>13. Auto-checks &amp; quote check <em>n-auto &rarr; n-quote</em></h4>
+      <h4>13. Auto-checks, post-processors &amp; quote check <em>n-auto &rarr; n-quote</em></h4>
       <dl>
         <dt>Auto-checks</dt>
-        <dd>Runs after every mutating tool: drops records marked <code>_deleted</code>, dedupes by a composite identity key (merging with null-fill so no field is lost), and re-stamps <code>record_id</code> as <code>r1..rN</code> so ids stay stable for the model.</dd>
+        <dd>Runs after every mutating tool: drops records marked <code>_deleted</code> and empty records, dedupes by a composite identity key (merging with null-fill so no field is lost), then runs <b>domain post-processors</b> (<code>derive.apply_post_processors</code>), then re-stamps <code>record_id</code> as <code>r1..rN</code>. Post-processors are deterministic rules configured by the domain pack: today the virology pack declares <code>residue_pair_by_direction</code>, which fills <code>Neutral_AA</code> / <code>Negative_AA</code> from the mutation string and an <code>effect_direction</code> label the model supplies.</dd>
+        <dt>Glossary resolve</dt>
+        <dd>After every <code>extract</code> call, if a glossary was built, an LLM judgement call resolves abbreviated field values (strains, subtypes) to their canonical forms, distinguishing a genuine abbreviation from a canonical short form. <code>call_type="agentic_glossary_resolve"</code>.</dd>
         <dt>Quote check</dt>
-        <dd>If a mutation matches <code>^[A-Z]\d+[A-Z]$</code>, the position digits must literally appear in the source text. Otherwise the record's evidence quote is compared against the text after loose normalisation (NFKC, hyphens and dashes stripped, whitespace stripped, lowercased).</dd>
+        <dd>At finalization time: if a mutation matches <code>^[A-Z]\d+[A-Z]$</code>, the position digits must literally appear in the source text. Otherwise the mutation string itself is compared via loose normalisation (NFKC, dashes stripped, lowercased).</dd>
         <dt>Code</dt>
-        <dd><code>_run_auto_checks</code>, <code>_quote_check_records</code>, <code>agent_tools._loose</code></dd>
+        <dd><code>_run_auto_checks</code>, <code>_quote_check_records</code>; <code>app/agent/derive.py</code> &mdash; <code>apply_post_processors</code>; <code>app/agent/glossary.py</code> &mdash; <code>agentic_resolve_glossary</code></dd>
       </dl>
     </article>
 
@@ -818,7 +829,7 @@
       <h4>14. finalize &amp; quarantine <em>n-finalize &rarr; n-quar</em></h4>
       <dl>
         <dt>Does</dt>
-        <dd>Splits the record set into accepted and quarantined. A record is quarantined when the reviewer flagged or rejected it, when it carries an <code>error</code>, when the quote check failed, or when the mutation violates the schema pattern. The reason is written to <code>_quarantine_reason</code>.</dd>
+        <dd>Splits the record set into accepted and quarantined. A record is quarantined when: the reviewer flagged or rejected it, it carries an <code>error</code>, the quote check failed, the mutation violates the schema pattern, or its <code>_reviewed_generation</code> does not match the current <code>extraction_generation</code> (i.e. the record was never reviewed in its current generation &mdash; stamped <code>_review_status = "pending"</code>). The reason is written to <code>_quarantine_reason</code>.</dd>
         <dt>Code</dt>
         <dd><code>_finalize</code>, <code>_finalize_node</code></dd>
         <dt>Note</dt>
@@ -836,12 +847,15 @@
           <ul>
             <li><code>invalid_action_streak &ge; 2</code> &rarr; force a critique</li>
             <li><code>repair_stalls &ge; 2</code> &rarr; drop the unresolved issues and move on</li>
+            <li><code>critique_rounds &ge; AGENT_MAX_CRITIQUE_ROUNDS</code> (default 2) &rarr; cap critique (remove from legal)</li>
+            <li>critique re-raises &ge; 50&nbsp;% of previously closed issues &rarr; cap critique immediately (<code>critique_capped = true</code>)</li>
+            <li><code>same_tool_streak &ge; 2</code> (action returned identical result twice) &rarr; remove that action from the legal set for the current turn</li>
+            <li><code>review_repair_count &ge; AGENT_MAX_REVIEW_REPAIR_COUNT</code> (default 2) &rarr; remove review from legal</li>
             <li>step budget exhausted &rarr; halt with <code>finish_reason = "step budget exhausted (N steps)"</code> and finalize anyway</li>
-            <li><code>review</code> is one-shot per paper (<code>review_repair_used</code>)</li>
           </ul>
         </dd>
         <dt>Code</dt>
-        <dd><code>_decide</code>, <code>route_after_decide</code></dd>
+        <dd><code>_decide</code>, <code>_legal_actions</code>, <code>_critique_capped</code>, <code>route_after_decide</code></dd>
       </dl>
     </article>
   </div>
@@ -856,7 +870,7 @@
         <dt>Does</dt>
         <dd>Writes the <code>papers</code> row for every paper &mdash; accepted, quarantined, trimmed or failed &mdash; with its status, <code>finish_reason</code>, step count and record counts. This is what makes partial success visible.</dd>
         <dt>Code</dt>
-        <dd><code>app/pipeline/persistence.py</code>, <code>app/db.py</code></dd>
+        <dd><code>app/pipeline/persistence.py</code>, <code>app/pipeline/filestore.py</code></dd>
       </dl>
     </article>
 
@@ -895,14 +909,14 @@
     </article>
 
     <article class="step">
-      <h4>20. SQLite commit <em>n-db</em></h4>
+      <h4>20. Write run files <em>n-db</em></h4>
       <dl>
         <dt>Does</dt>
-        <dd>Commits the run, papers, events, agent steps, LLM calls and dataset rows. The connection sets <code>PRAGMA journal_mode=WAL</code> and <code>foreign_keys=ON</code>. The event emitter keeps a 2,000-entry ring in memory and mirrors every event to SQLite and the log file.</dd>
-        <dt>Tables</dt>
-        <dd><code>runs</code> &middot; <code>papers</code> &middot; <code>events</code> &middot; <code>agent_steps</code> &middot; <code>llm_calls</code> &middot; <code>datasets</code></dd>
+        <dd>Writes the run state to plain files under <code>output/&lt;run_id&gt;/</code>: <code>run.json</code> (one run row), <code>papers.tsv</code>, <code>events.jsonl</code> (line number = event id) and <code>agent_steps.jsonl</code>. At the terminal state the directory is zipped to <code>output/&lt;run_id&gt;.zip</code> and removed. The event emitter keeps a 2,000-entry ring in memory and appends every event to <code>events.jsonl</code> and the log file.</dd>
+        <dt>Files</dt>
+        <dd><code>run.json</code> &middot; <code>papers.tsv</code> &middot; <code>events.jsonl</code> &middot; <code>agent_steps.jsonl</code> &middot; <code>datasets/&lt;name&gt;.tsv</code> + <code>.meta.json</code></dd>
         <dt>Defaults</dt>
-        <dd><code>DB_PATH = ./extraction.db</code> &middot; <code>EVENT_RETENTION_DAYS = 30</code> (swept at startup) &middot; <code>LOG_DIR = ./logs</code> &middot; <code>LOG_LEVEL = INFO</code> &middot; <code>LOG_MAX_BYTES = 10485760</code> &middot; <code>LOG_BACKUP_COUNT = 5</code></dd>
+        <dd><code>EVENT_RETENTION_DAYS = 30</code> (zipped runs swept at startup) &middot; <code>LOG_DIR = ./logs</code> (output root is <code>&lt;LOG_DIR&gt;/../output</code>) &middot; <code>LOG_LEVEL = INFO</code> &middot; <code>LOG_MAX_BYTES = 10485760</code> &middot; <code>LOG_BACKUP_COUNT = 5</code></dd>
       </dl>
     </article>
   </div>
@@ -929,7 +943,7 @@
         <dt>Code</dt>
         <dd><code>orchestrator.execute_run</code>, <code>app/pipeline/events.py</code>, <code>app/llm/client.py</code></dd>
         <dt>Note</dt>
-        <dd><code>LLMClient.chat</code> retries once on a truncated response with <code>max_tokens * 3</code>. Usage accounting and log/DB writes happen in a <code>finally</code> block and are individually guarded, so observability can never mask the real error.</dd>
+        <dd><code>LLMClient.chat</code> retries once on a truncated response with <code>max_tokens * 3</code>. Usage accounting and log writes happen in a <code>finally</code> block and are individually guarded, so observability can never mask the real error.</dd>
       </dl>
     </article>
   </div>
@@ -962,17 +976,21 @@
         <tr><td class="var">SEARCH_RESULTS_PER_ROUND</td><td class="num">10</td><td class="num same">10</td><td class="num same">10</td><td class="use">pool size</td></tr>
         <tr><td class="var">SEARCH_POOL_MULTIPLIER</td><td class="num">5</td><td class="num same">5</td><td class="num same">5</td><td class="use">pool size</td></tr>
         <tr><td class="var">AGENT_MAX_STEPS_PER_PAPER</td><td class="num">15</td><td class="num same">15</td><td class="num diff">20</td><td class="use">agent step budget</td></tr>
+        <tr><td class="var">AGENT_MAX_CRITIQUE_ROUNDS</td><td class="num">2</td><td class="num same">&mdash;</td><td class="num same">&mdash;</td><td class="use">critique cap</td></tr>
+        <tr><td class="var">AGENT_MAX_REVIEW_REPAIR_COUNT</td><td class="num">2</td><td class="num same">&mdash;</td><td class="num same">&mdash;</td><td class="use">review_repair cap</td></tr>
+        <tr><td class="var">REVIEW_BATCH_SIZE</td><td class="num">10</td><td class="num same">&mdash;</td><td class="num same">&mdash;</td><td class="use">agentic_review</td></tr>
+        <tr><td class="var">GLOSSARY_ENABLED</td><td class="num">true</td><td class="num same">&mdash;</td><td class="num same">&mdash;</td><td class="use">run_paper_agent</td></tr>
+        <tr><td class="var">GLOSSARY_TEXT_LIMIT</td><td class="num">20000</td><td class="num same">&mdash;</td><td class="num same">&mdash;</td><td class="use">agentic_glossary</td></tr>
         <tr><td class="var">EXTRACTION_TEXT_LIMIT</td><td class="num">35000</td><td class="num same">35000</td><td class="num diff">95000</td><td class="use"><span class="num dead">unused</span></td></tr>
         <tr><td class="var">EXTRACTION_CHUNK_SIZE</td><td class="num">15000</td><td class="num same">15000</td><td class="num same">15000</td><td class="use">rolling_chunks</td></tr>
         <tr><td class="var">EXTRACTION_CHUNK_OVERLAP</td><td class="num">1500</td><td class="num same">1500</td><td class="num same">1500</td><td class="use">rolling_chunks</td></tr>
         <tr><td class="var">THINKING_MAX_TOKENS_BONUS</td><td class="num">12000</td><td class="num same">12000</td><td class="num same">12000</td><td class="use"><span class="num dead">unused</span></td></tr>
         <tr><td class="var">UPLOAD_MAX_BYTES</td><td class="num diff">52428800</td><td class="num">10000000</td><td class="num same">10000000</td><td class="use">validate_upload</td></tr>
-        <tr><td class="var">DB_PATH</td><td class="num">./extraction.db</td><td class="num same">same</td><td class="num same">same</td><td class="use">db.connect</td></tr>
         <tr><td class="var">LOG_DIR</td><td class="num">./logs</td><td class="num same">same</td><td class="num same">same</td><td class="use">configure_logging</td></tr>
         <tr><td class="var">LOG_LEVEL</td><td class="num">INFO</td><td class="num same">INFO</td><td class="num same">(unset)</td><td class="use">configure_logging</td></tr>
         <tr><td class="var">LOG_MAX_BYTES</td><td class="num">10485760</td><td class="num same">10485760</td><td class="num same">(unset)</td><td class="use">configure_logging</td></tr>
         <tr><td class="var">LOG_BACKUP_COUNT</td><td class="num">5</td><td class="num same">5</td><td class="num same">(unset)</td><td class="use">configure_logging</td></tr>
-        <tr><td class="var">EVENT_RETENTION_DAYS</td><td class="num">30</td><td class="num same">30</td><td class="num same">30</td><td class="use">retention_sweep</td></tr>
+        <tr><td class="var">EVENT_RETENTION_DAYS</td><td class="num">30</td><td class="num same">30</td><td class="num same">30</td><td class="use">filestore.sweep_old_runs</td></tr>
         <tr><td class="var">UNPAYWALL_EMAIL</td><td class="num">""</td><td class="num same">""</td><td class="num diff">dineshdavagandhi@gmail.com</td><td class="use">unpaywall step</td></tr>
         <tr><td class="var">AGENT_MAX_JOB_STEPS</td><td class="num">&mdash;</td><td class="num">&mdash;</td><td class="num diff">100</td><td class="use"><span class="num dead">unused</span></td></tr>
         <tr><td class="var">AGENT_MIN_CONFIDENCE</td><td class="num">&mdash;</td><td class="num">&mdash;</td><td class="num diff">0.0</td><td class="use"><span class="num dead">unused</span></td></tr>
@@ -987,7 +1005,7 @@
     </div>
     <div class="card">
       <h5>LLM call budget</h5>
-      <p>Per paper: 1 <code>decide</code> per step, 1 <code>extract</code> per chunk, plus <code>critique</code>, <code>repair</code> and <code>review</code> calls. With <code>AGENT_MAX_STEPS_PER_PAPER = 20</code> the hard ceiling is 20 decisions; the graph's <code>recursion_limit</code> of <code>2N + 10</code> is the backstop.</p>
+      <p>Per paper: 1 optional <code>glossary</code> call, 1 <code>decide</code> per step, 1 <code>extract</code> per chunk, plus <code>critique</code>, <code>repair</code>, <code>review_repair</code> (up to 2 passes &times; 2 LLM calls each), and 1 optional <code>glossary_resolve</code> after each extract. With <code>AGENT_MAX_STEPS_PER_PAPER = 20</code> the hard ceiling is 20 decisions; the graph's <code>recursion_limit</code> of <code>2N + 10</code> is the backstop.</p>
     </div>
     <div class="card">
       <h5>Failure semantics</h5>
@@ -1037,8 +1055,9 @@
 
     // ---- lane 2 ----
     { f: "n-agent",     t: "n-hastext" },
-    { f: "n-hastext",   t: "n-notext", fs: "right", ts: "left", label: "no", tone: "bad" },
-    { f: "n-hastext",   t: "n-decide", label: "yes" },
+    { f: "n-hastext",   t: "n-notext",   fs: "right", ts: "left", label: "no", tone: "bad" },
+    { f: "n-hastext",   t: "n-glossary", label: "yes" },
+    { f: "n-glossary",  t: "n-decide" },
     { f: "n-decide",    t: "n-route" },
     { f: "n-route",     t: "n-tools",    bend: 0.45, label: "tool" },
     { f: "n-route",     t: "n-finalize", bend: 0.62, label: "finish" },
