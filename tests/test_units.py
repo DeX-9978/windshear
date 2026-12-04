@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import sys
 import tempfile
 from dataclasses import replace
@@ -12,7 +13,6 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-os.environ.setdefault("DB_PATH", tempfile.mktemp(suffix=".db"))
 os.environ.setdefault("LOG_DIR", tempfile.mkdtemp())
 
 from app.llm.parsers import parse_json_array, parse_json_lines, parse_json_object, parse_json_objects  # noqa: E402
@@ -24,7 +24,6 @@ from app.models import (  # noqa: E402
     ExtractionField,
     Paper,
 )
-from app.db import SCHEMA  # noqa: E402
 from app.pipeline.events import EventEmitter  # noqa: E402
 from app.sources.pubmed import identifier_term  # noqa: E402
 
@@ -523,71 +522,185 @@ def test_all_fetches_failed_is_raised_when_nothing_fetched():
     assert error is not None
 
 
-def test_runs_table_has_total_failed_column():
-    """The migration must add total_failed to pre-existing databases."""
-    import sqlite3
-
-    from app import db
-
-    conn = sqlite3.connect(":memory:")
-    conn.row_factory = sqlite3.Row
-    try:
-        conn.execute(
-            "CREATE TABLE runs (run_id TEXT PRIMARY KEY, status TEXT NOT NULL, "
-            "input_type TEXT NOT NULL, query TEXT, reformulated_query TEXT, "
-            "context TEXT NOT NULL, dataset_name TEXT, domain TEXT, "
-            "total_papers INTEGER DEFAULT 0, total_records INTEGER DEFAULT 0, "
-            "error TEXT, created_at TIMESTAMP, completed_at TIMESTAMP, duration_ms INTEGER)"
-        )
-        conn.execute("CREATE TABLE llm_calls (id INTEGER PRIMARY KEY)")
-        db._migrate(conn)
-        cols = {r["name"] for r in conn.execute("PRAGMA table_info(runs)")}
-        assert "total_failed" in cols
-    finally:
-        conn.close()
-
-
 def test_update_run_row_persists_total_failed():
     """total_failed must be in the update whitelist, not silently dropped."""
-    import sqlite3
-    import tempfile
+    from app.pipeline import filestore, persistence
 
-    from app.pipeline import persistence
-
-    path = tempfile.mktemp(suffix=".db")
-    setup = sqlite3.connect(path)
+    root = Path(tempfile.mkdtemp())
+    original = filestore.output_root
+    filestore.output_root = lambda: root
     try:
-        setup.execute(
-            "CREATE TABLE runs (run_id TEXT PRIMARY KEY, status TEXT, total_failed INTEGER)"
+        persistence.create_run_row(
+            "run-1", input_type="text", query="q", context={"goal": "g"}, dataset_name=None
         )
-        setup.execute("INSERT INTO runs (run_id, status) VALUES ('run-1', 'pending')")
-        setup.commit()
-    finally:
-        setup.close()
-
-    def _connect():
-        conn = sqlite3.connect(path)
-        conn.row_factory = sqlite3.Row
-        return conn
-
-    original = persistence.connect
-    persistence.connect = _connect
-    try:
         persistence.update_run_row("run-1", total_failed=3, status="partial")
-    finally:
-        persistence.connect = original
 
-    check = sqlite3.connect(path)
-    check.row_factory = sqlite3.Row
-    try:
-        row = check.execute(
-            "SELECT status, total_failed FROM runs WHERE run_id = 'run-1'"
-        ).fetchone()
+        row = persistence.get_run_row("run-1")
         assert row["status"] == "partial"
         assert row["total_failed"] == 3
     finally:
-        check.close()
-        os.unlink(path)
+        filestore.output_root = original
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_filestore_tsv_escape_roundtrip():
+    from app.pipeline import filestore
+
+    for raw in ["plain", "with\ttab", "with\nnewline", "back\\slash", ""]:
+        escaped = filestore.escape_tsv(raw)
+        assert "\t" not in escaped and "\n" not in escaped
+        assert filestore.unescape_tsv(escaped) == raw
+
+
+def test_filestore_jsonl_line_numbers_are_event_ids():
+    from app.pipeline import filestore, persistence
+
+    root = Path(tempfile.mkdtemp())
+    original = filestore.output_root
+    filestore.output_root = lambda: root
+    try:
+        id1 = persistence.write_event_row(
+            run_id="run-1",
+            stage="run",
+            event_type="run.started",
+            message="started",
+            paper_external_id=None,
+            context=None,
+            severity="info",
+            timestamp="2026-01-01T00:00:00Z",
+        )
+        id2 = persistence.write_event_row(
+            run_id="run-1",
+            stage="run",
+            event_type="paper.status",
+            message="done",
+            paper_external_id="pubmed:1",
+            context={"b": 2},
+            severity="info",
+            timestamp="2026-01-01T00:00:01Z",
+        )
+        assert id1 == 1 and id2 == 2
+
+        rows = persistence.get_event_rows("run-1", since=1)
+        assert len(rows) == 1
+        assert rows[0]["id"] == 2
+        assert rows[0]["context"] == {"b": 2}
+    finally:
+        filestore.output_root = original
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_filestore_run_json_create_update_list():
+    from app.pipeline import filestore, persistence
+
+    root = Path(tempfile.mkdtemp())
+    original = filestore.output_root
+    filestore.output_root = lambda: root
+    try:
+        persistence.create_run_row(
+            "run-a", input_type="text", query="q1", context={"goal": "g"}, dataset_name=None
+        )
+        persistence.create_run_row(
+            "run-b", input_type="pdf", query=None, context={"goal": "g"}, dataset_name=None
+        )
+        persistence.update_run_row("run-a", status="completed", total_records=7)
+
+        row = persistence.get_run_row("run-a")
+        assert row["run_id"] == "run-a"
+        assert row["status"] == "completed"
+        assert row["total_records"] == 7
+
+        rows = persistence.list_run_rows()
+        assert [r["run_id"] for r in rows] == ["run-b", "run-a"]  # created_at desc
+        assert set(rows[0].keys()) == {
+            "run_id", "status", "input_type", "query", "dataset_name",
+            "total_papers", "total_records", "total_failed", "error",
+            "created_at", "completed_at", "duration_ms",
+        }
+    finally:
+        filestore.output_root = original
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_filestore_zip_and_read_run_file():
+    from app.models import PaperResult, PaperStatus
+    from app.pipeline import filestore, persistence
+
+    root = Path(tempfile.mkdtemp())
+    original = filestore.output_root
+    filestore.output_root = lambda: root
+    try:
+        persistence.create_run_row(
+            "run-z", input_type="text", query="q", context={"goal": "g"}, dataset_name=None
+        )
+        persistence.write_paper_row(
+            "run-z",
+            PaperResult(
+                external_id="pubmed:1",
+                title="T",
+                status=PaperStatus.ACCEPTED,
+                records=[{"m": "H274Y"}],
+            ),
+        )
+
+        filestore.zip_run_dir("run-z")
+        assert filestore.run_zip_path("run-z").is_file()
+        assert not filestore.run_dir("run-z").exists()
+
+        row = persistence.get_run_row("run-z")
+        assert row["run_id"] == "run-z"
+        papers = persistence.get_paper_rows("run-z")
+        assert papers[0]["external_id"] == "pubmed:1"
+        assert json.loads(papers[0]["records"]) == [{"m": "H274Y"}]
+
+        filestore.delete_run("run-z")
+        assert persistence.get_run_row("run-z") is None
+    finally:
+        filestore.output_root = original
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_filestore_dataset_roundtrip():
+    from app.pipeline import dataset_store, filestore
+
+    root = Path(tempfile.mkdtemp())
+    original = filestore.output_root
+    filestore.output_root = lambda: root
+    try:
+        dataset_store.create_dataset(
+            DatasetCreate(
+                name="rt",
+                fields=[ExtractionField(name="mutation", description="m")],
+                metadata_fields=["external_id", "title", "year", "doi"],
+            )
+        )
+        assert dataset_store.dataset_exists("rt")
+        names = [d["name"] for d in dataset_store.list_datasets()]
+        assert "rt" in names
+
+        keys = dataset_store.write_records(
+            "rt",
+            ["mutation"],
+            [
+                {
+                    "mutation": "H274Y",
+                    "external_id": "pubmed:1",
+                    "title": "T1",
+                    "year": 2009,
+                    "doi": "10.1/x",
+                    "record_index": 0,
+                    "extracted_at": "2026-01-01T00:00:00Z",
+                }
+            ],
+        )
+        assert keys == [("pubmed:1", 0)]
+        count, rows = dataset_store.get_records("rt")
+        assert count == 1
+        assert rows[0]["mutation"] == "H274Y"
+        assert rows[0]["year"] == "2009"
+    finally:
+        filestore.output_root = original
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def test_dedupe_merges_null_fields_from_duplicate():
@@ -627,12 +740,14 @@ def test_dedupe_keeps_unkeyed_records_separate():
 
     state = _agentic_state()
     state["records"] = [
-        {"record_id": "r1", "mutation": None, "strain_mutant": None},
+        {"record_id": "r1", "mutation": None, "protein": "NA"},
         {"record_id": "r2", "mutation": None, "strain_mutant": "B/Memphis/20/96"},
     ]
     _run_auto_checks(state, _agentic_ctx())
     assert len(state["records"]) == 2
-    assert state["records"][0]["strain_mutant"] is None
+    # neither record absorbed the other's value
+    assert state["records"][0].get("strain_mutant") is None
+    assert state["records"][1]["strain_mutant"] == "B/Memphis/20/96"
 
 
 # ---------------------------------------------------------------------------
@@ -647,6 +762,241 @@ def _agentic_ctx() -> ExtractionContext:
         ],
         multi=True,
     )
+
+
+def _strain_ctx(**extra) -> ExtractionContext:
+    names = ["mutation", "protein", "Subtype", "strain_neutral", "strain_mutant", "Comments"]
+    return ExtractionContext(
+        goal="test goal",
+        fields=[ExtractionField(name=n, description="d") for n in names],
+        multi_record=True,
+        **extra,
+    )
+
+
+def _dedupe(records: list[dict], context: ExtractionContext) -> list[dict]:
+    from app.agent.extraction_agent import _run_auto_checks
+
+    state = _agentic_state()
+    state["records"] = records
+    _run_auto_checks(state, context)
+    return state["records"]
+
+
+_STRAIN_KEY = ["mutation", "protein", "Subtype", "strain_neutral"]
+
+
+def test_identity_key_keeps_one_mutation_against_two_neutral_strains():
+    records = [
+        {"mutation": "E119V", "protein": "NA", "Subtype": "H3N2", "strain_neutral": "A/Texas/36/91"},
+        {"mutation": "E119V", "protein": "NA", "Subtype": "H3N2", "strain_neutral": "A/Perth/16/2009"},
+    ]
+    assert len(_dedupe([dict(r) for r in records], _strain_ctx(identity_fields=_STRAIN_KEY))) == 2
+    # the old default key (the first field alone) collapses the pair
+    assert len(_dedupe([dict(r) for r in records], _strain_ctx())) == 1
+
+
+def test_identity_key_merges_records_that_differ_only_by_mutant_strain():
+    """Accepted trade-off: the survivor keeps its own strain_mutant."""
+    base = {"mutation": "D151A", "protein": "NA", "Subtype": "H3N2", "strain_neutral": "A/Texas/36/91"}
+    out = _dedupe(
+        [
+            {**base, "strain_mutant": "A/Oman/6943/2005"},
+            {**base, "strain_mutant": "A/Canada/270/2007"},
+        ],
+        _strain_ctx(identity_fields=_STRAIN_KEY),
+    )
+    assert len(out) == 1
+    assert out[0]["strain_mutant"] == "A/Oman/6943/2005"
+
+
+def test_identity_key_merges_a_null_strain_copy_into_the_only_named_copy():
+    """The same mutation extracted twice, once with the strain and once without it,
+    is one instance. The complete copy must survive and absorb the other's gaps."""
+    base = {"mutation": "T127N", "protein": "HA", "Subtype": "H9N2"}
+    out = _dedupe(
+        [
+            {**base, "strain_neutral": "A/chicken/Pakistan/UDL-01/2008", "Neutral_AA": "T"},
+            {**base, "strain_neutral": None, "Effects": "Antigenic Drift"},
+        ],
+        _strain_ctx(identity_fields=_STRAIN_KEY),
+    )
+    assert len(out) == 1
+    assert out[0]["strain_neutral"] == "A/chicken/Pakistan/UDL-01/2008"
+    assert out[0]["Neutral_AA"] == "T"
+    assert out[0]["Effects"] == "Antigenic Drift"  # filled from the partial copy
+
+
+def test_identity_key_keeps_a_null_strain_copy_when_two_strains_could_own_it():
+    """With two named candidates the partial record could belong to either, so it
+    stays separate instead of filling the wrong instance."""
+    base = {"mutation": "E119V", "protein": "NA", "Subtype": "H3N2"}
+    out = _dedupe(
+        [
+            {**base, "strain_neutral": "A/Texas/36/91"},
+            {**base, "strain_neutral": "A/Perth/16/2009"},
+            {**base, "strain_neutral": None},
+        ],
+        _strain_ctx(identity_fields=_STRAIN_KEY),
+    )
+    assert len(out) == 3
+
+
+def test_identity_key_partial_match_never_crosses_a_stated_part():
+    """A copy stating a different subtype is another instance, not a partial one."""
+    out = _dedupe(
+        [
+            {"mutation": "E119V", "protein": "NA", "Subtype": "H3N2", "strain_neutral": "A/Texas/36/91"},
+            {"mutation": "E119V", "protein": "NA", "Subtype": "H1N1", "strain_neutral": None},
+        ],
+        _strain_ctx(identity_fields=_STRAIN_KEY),
+    )
+    assert len(out) == 2
+
+
+def test_duplicate_delete_keeps_the_richer_copys_data():
+    """Regression: a critique deleted seven strain-filled copies as duplicates of the
+    seven empty ones. The survivor must inherit what the deleted copy knew."""
+    from app.agent.agent_tools import agentic_repair
+
+    records = [
+        {"record_id": "r1", "mutation": "T127N", "strain_neutral": "A/chicken/Pakistan/UDL-01/2008",
+         "Neutral_AA": "T"},
+        {"record_id": "r2", "mutation": "T127N", "strain_neutral": None, "Neutral_AA": None},
+    ]
+    issues = [
+        {"record_id": "r1", "field": "mutation", "op": "delete",
+         "issue": "Duplicate of r2 (same T127N, same strain).", "evidence": "x"}
+    ]
+    client = _ReviewClient(
+        [json.dumps({"fixes": [{"record_id": "r1", "field": "mutation", "op": "delete",
+                                "status": "applied", "value": None, "reason": "dup"}]})]
+    )
+    paper = Paper(external_id="pubmed:1", title="t", full_text="text")
+    asyncio.run(
+        agentic_repair(client, _ReviewState(), paper, _agentic_ctx(), None, "text", records, issues)
+    )
+    assert records[0]["_deleted"] is True
+    assert records[1]["strain_neutral"] == "A/chicken/Pakistan/UDL-01/2008"
+    assert records[1]["Neutral_AA"] == "T"
+
+
+def test_non_duplicate_delete_does_not_move_data():
+    from app.agent.agent_tools import agentic_repair
+
+    records = [
+        {"record_id": "r1", "mutation": "T129K", "strain_neutral": "A/x/1/2000"},
+        {"record_id": "r2", "mutation": "E1G", "strain_neutral": None},
+    ]
+    issues = [{"record_id": "r1", "field": "mutation", "op": "delete",
+               "issue": "cited from another study", "evidence": "x"}]
+    client = _ReviewClient(
+        [json.dumps({"fixes": [{"record_id": "r1", "field": "mutation", "op": "delete",
+                                "status": "applied", "value": None, "reason": "scope"}]})]
+    )
+    paper = Paper(external_id="pubmed:1", title="t", full_text="text")
+    asyncio.run(
+        agentic_repair(client, _ReviewState(), paper, _agentic_ctx(), None, "text", records, issues)
+    )
+    assert records[1]["strain_neutral"] is None
+
+
+def test_identity_flag_resolves_like_an_explicit_list():
+    flagged = ExtractionContext(
+        goal="g",
+        fields=[
+            ExtractionField(name="a", description="d", identity=True),
+            ExtractionField(name="b", description="d"),
+            ExtractionField(name="c", description="d", identity=True),
+        ],
+    )
+    explicit = ExtractionContext(
+        goal="g",
+        fields=[ExtractionField(name=n, description="d") for n in "abc"],
+        identity_fields=["a", "c"],
+    )
+    assert flagged.identity_field_names() == explicit.identity_field_names() == ["a", "c"]
+
+
+def test_identity_explicit_list_wins_over_flags_and_pack():
+    from app.domain.domains import resolve_identity_fields
+
+    context = ExtractionContext(
+        goal="g",
+        fields=[
+            ExtractionField(name="mutation", description="d", identity=True),
+            ExtractionField(name="protein", description="d"),
+        ],
+        identity_fields=["protein"],
+    )
+    assert resolve_identity_fields(context, "virology") == (["protein"], "explicit")
+
+
+def test_identity_pack_roles_match_the_virology_fields():
+    from app.domain.domains import resolve_identity_fields
+
+    # background_strain (strain_neutral) is currently commented out of identity_roles
+    # in virology.yaml, so the pack key is mutation + protein + Subtype only.
+    assert resolve_identity_fields(_strain_ctx(), "virology") == (["mutation", "protein", "Subtype"], "pack")
+
+
+def test_identity_falls_back_to_the_first_field_without_a_domain():
+    from app.domain.domains import resolve_identity_fields
+
+    assert resolve_identity_fields(_strain_ctx(), None) == (["mutation"], "default")
+
+
+def test_identity_resolution_warns_when_it_can_only_default():
+    from app.pipeline.orchestrator import _resolve_identity
+
+    class _Emitter:
+        def __init__(self):
+            self.events = []
+
+        async def emit(self, stage, event_type, message, **kwargs):
+            self.events.append((event_type, kwargs.get("severity"), kwargs.get("context")))
+
+    state = SimpleNamespace(domain=None, emitter=_Emitter())
+    context = _strain_ctx()
+    asyncio.run(_resolve_identity(state, context))
+    assert state.emitter.events == [("identity", "warn", {"fields": ["mutation"], "source": "default"})]
+    assert context.identity_fields is None  # a defaulted key is reported, not persisted
+
+    state = SimpleNamespace(domain="virology", emitter=_Emitter())
+    context = _strain_ctx()
+    asyncio.run(_resolve_identity(state, context))
+    assert context.identity_fields == ["mutation", "protein", "Subtype"]
+    assert state.emitter.events[0][1] == "info"
+
+
+def test_glossary_config_uses_patterns_declared_on_the_roles():
+    from app.domain.domains import get_glossary_config
+
+    roles, patterns = get_glossary_config("virology")
+    assert roles == ["strain_neutral", "subtype", "numbering"]
+    # Declared directly on glossary_roles, so they exist even though the
+    # matching identity_roles entries are commented out.
+    assert patterns["strain_neutral"]
+    assert patterns["subtype"] == ["(?i)^sub_?type$", "(?i)^serotype$"]
+    assert patterns["numbering"]
+
+
+def test_glossary_config_falls_back_to_the_role_name_as_a_pattern(monkeypatch):
+    from app.domain import domains
+
+    pack = domains.DomainPack(name="x", triggers=[], knowledge="", glossary_roles=["subtype"])
+    monkeypatch.setattr(domains, "load_packs", lambda: {"x": pack})
+    roles, patterns = domains.get_glossary_config("x")
+    assert roles == ["subtype"]
+    assert patterns == {"subtype": ["subtype"]}
+
+
+def test_glossary_field_names_cover_every_declared_role():
+    from app.agent.glossary import get_glossary_field_names
+
+    # _strain_ctx has strain_neutral and Subtype but no numbering field, so
+    # numbering is dropped for lack of a matching field — the other two survive.
+    assert get_glossary_field_names(_strain_ctx(), "virology") == ["strain_neutral", "Subtype"]
 
 
 def _agentic_state() -> dict:
@@ -696,7 +1046,7 @@ def test_agentic_finalize_quarantines_quote_check():
     state = _agentic_state()
     state["records"] = [
         {"record_id": "r1", "mutation": "H274Y", "_quote_check": "mutation position 274 not found in source text"},
-        {"record_id": "r2", "mutation": "E119V"},
+        {"record_id": "r2", "mutation": "E119V", "_reviewed_generation": 1},
     ]
     accepted, quarantined = _finalize(state)
     assert len(accepted) == 1
@@ -788,10 +1138,12 @@ def test_review_records_unparseable_batch_flags_all_without_crash():
     summary = asyncio.run(
         agentic_review(_FakeClient(), _FakeState(), paper, context, None, "text", records)
     )
-    # fail soft: unparseable response stamps nothing, run continues
+    # An unparseable review is a gap in oversight, not a clean bill of health: the
+    # batch is flagged so the records are quarantined instead of silently accepted.
     assert "0 verdicts" in summary
     for record in records:
-        assert "_reviewer_verdict" not in record
+        assert record["_reviewer_verdict"] == "flag"
+        assert record["_reviewer_note"] == "reviewer response could not be parsed"
 
 
 def test_review_records_empty_verdicts_array_accepts_all():
@@ -817,6 +1169,152 @@ def test_review_records_empty_verdicts_array_accepts_all():
         assert "_reviewer_verdict" not in record
 
 
+class _ReviewClient:
+    """Replays canned review responses and records each prompt it was sent."""
+
+    def __init__(self, responses: list[str]):
+        self.responses = list(responses)
+        self.prompts: list[str] = []
+        self.call_types: list[str] = []
+
+    async def chat(self, run_id, messages, *, call_type="chat", **kwargs):
+        self.call_types.append(call_type)
+        self.prompts.append(messages[-1]["content"])
+        return self.responses.pop(0)
+
+
+class _ReviewState:
+    run_id = "test-run"
+    log_prompts = False
+
+
+def _review_verdicts(ids, verdict="accept") -> str:
+    return json.dumps(
+        {"verdicts": [{"record_id": i, "verdict": verdict, "note": "ok"} for i in ids]}
+    )
+
+
+def _review_records(count: int) -> list[dict]:
+    return [{"record_id": f"r{i}", "mutation": "E1G"} for i in range(1, count + 1)]
+
+
+def _run_review(client, records, batch_size=25) -> str:
+    from app.agent.agent_tools import agentic_review
+
+    context = _ctx([{"name": "mutation", "description": "d"}])
+    paper = Paper(external_id="pubmed:1", title="t", full_text="text")
+    return asyncio.run(
+        agentic_review(
+            client, _ReviewState(), paper, context, None, "text", records, batch_size=batch_size
+        )
+    )
+
+
+def test_agentic_review_paginates_large_record_sets():
+    import re
+
+    records = _review_records(60)
+    client = _ReviewClient(
+        [
+            _review_verdicts([f"r{i}" for i in range(1, 26)]),
+            _review_verdicts([f"r{i}" for i in range(26, 51)]),
+            _review_verdicts([f"r{i}" for i in range(51, 61)]),
+        ]
+    )
+    _run_review(client, records)
+    assert client.call_types == ["agentic_review"] * 3
+    in_prompt = [len(set(re.findall(r'"record_id": "(r\d+)"', p))) for p in client.prompts]
+    assert in_prompt == [25, 25, 10]
+    # every record got a verdict, with its own id preserved across batches
+    assert all(r["_reviewer_verdict"] == "accept" for r in records)
+
+
+def test_agentic_review_flags_records_not_covered_by_verdicts():
+    from app.agent.agent_tools import REVIEW_UNCOVERED_NOTE
+
+    records = _review_records(30)
+    client = _ReviewClient([_review_verdicts([f"r{i}" for i in range(1, 11)])])
+    summary = _run_review(client, records, batch_size=30)
+    assert all(r["_reviewer_verdict"] == "accept" for r in records[:10])
+    for record in records[10:]:
+        assert record["_reviewer_verdict"] == "flag"
+        assert record["_reviewer_note"] == REVIEW_UNCOVERED_NOTE
+    assert "20 record(s) flagged as not covered" in summary
+
+
+def test_agentic_review_truncated_response_does_not_silently_accept():
+    """A response cut off mid-object keeps the verdicts it finished and flags the rest."""
+    records = _review_records(5)
+    cut = (
+        '{"verdicts": [{"record_id": "r1", "verdict": "accept", "note": "ok"}, '
+        '{"record_id": "r2", "verdict": "acc'
+    )
+    _run_review(_ReviewClient([cut]), records, batch_size=5)
+    assert records[0]["_reviewer_verdict"] == "accept"
+    assert all(r["_reviewer_verdict"] == "flag" for r in records[1:])
+
+
+def test_agentic_review_empty_array_leaves_records_unstamped():
+    records = _review_records(3)
+    _run_review(_ReviewClient(['{"verdicts": []}']), records, batch_size=3)
+    assert all("_reviewer_verdict" not in r for r in records)
+
+
+def test_is_review_gap_separates_review_failures_from_record_defects():
+    from app.agent.agent_tools import is_review_gap
+
+    assert is_review_gap("not covered by any reviewer verdict")
+    assert is_review_gap("reviewer response could not be parsed")
+    assert not is_review_gap("protein wrong")
+    assert not is_review_gap(None)
+
+
+def _run_review_repair(client, records):
+    from app.agent.extraction_agent import AgenticCtx, _AGENTIC_CTX_HOLDER, _review_repair
+
+    paper = _agent_paper()
+    _AGENTIC_CTX_HOLDER["ctx"] = AgenticCtx(
+        client=client,
+        run_state=_ReviewState(),
+        paper=paper,
+        context=_agentic_ctx(),
+        knowledge=None,
+        text=paper.full_text,
+    )
+    state = {"records": records, "issues": [], "steps": 1}
+    return asyncio.run(_review_repair(state))
+
+
+def test_review_repair_runs_the_reviewer_on_a_paper_with_no_verdicts():
+    """Regression: the issue list used to be built from verdicts that nothing had
+    created yet, so the reviewer was never called on a fresh paper."""
+    records = [{"record_id": "r1", "mutation": "H274Y", "protein": "WRONG"}]
+    client = _ReviewClient(
+        [
+            '{"verdicts": [{"record_id": "r1", "verdict": "flag", "note": "protein wrong"}]}',
+            '{"fixes": [{"record_id": "r1", "field": "protein", "op": "set", '
+            '"status": "applied", "value": "NA", "reason": "text"}]}',
+            _review_verdicts(["r1"]),
+        ]
+    )
+    update = _run_review_repair(client, records)
+    assert client.call_types == ["agentic_review", "agentic_repair", "agentic_review"]
+    assert update["records"][0]["protein"] == "NA"
+    assert update["records"][0]["_reviewer_verdict"] == "accept"
+
+
+def test_review_repair_does_not_try_to_repair_a_review_gap():
+    """A failed review is not a record defect, so repair is not asked to fix it."""
+    records = [{"record_id": "r1", "mutation": "H274Y", "protein": "NA"}]
+    client = _ReviewClient(["not json at all <<<"])
+    update = _run_review_repair(client, records)
+    assert client.call_types == ["agentic_review"]
+    assert update["review_repair_count"] == 1
+    assert update["forced_review"] is False
+    assert update["reviewed_generation"] == 1
+    assert records[0]["_reviewer_verdict"] == "flag"
+
+
 # ---------------------------------------------------------------------------
 # LangGraph extraction agent (routing, budgets, review_repair, e2e)
 # ---------------------------------------------------------------------------
@@ -829,12 +1327,40 @@ def test_route_after_decide_routing_table():
     assert route_after_decide({"decision": None}) == "decide"
     assert route_after_decide({"decision": {"action": "finish"}}) == "finalize"
     assert (
-        route_after_decide({"decision": {"action": "review"}, "review_repair_used": False})
+        route_after_decide({"decision": {"action": "review"}, "review_repair_count": 0})
         == "review_repair"
     )
     assert (
-        route_after_decide({"decision": {"action": "review"}, "review_repair_used": True})
+        route_after_decide({"decision": {"action": "review"}, "review_repair_count": 1})
+        == "review_repair"
+    )
+    assert (
+        route_after_decide(
+            {"decision": {"action": "review"}, "review_repair_count": 2}
+        )
         == "decide"
+    )
+    # forced_review routes to review_repair regardless of the chosen action
+    assert (
+        route_after_decide(
+            {
+                "decision": {"action": "finish"},
+                "forced_review": True,
+                "review_repair_count": 1,
+            }
+        )
+        == "review_repair"
+    )
+    # ...but not once the review cap is reached
+    assert (
+        route_after_decide(
+            {
+                "decision": {"action": "finish"},
+                "forced_review": True,
+                "review_repair_count": 2,
+            }
+        )
+        == "finalize"
     )
     assert route_after_decide({"decision": {"action": "extract"}}) == "tool_execute"
     assert route_after_decide({"decision": {"action": "critique"}}) == "tool_execute"
@@ -848,13 +1374,206 @@ def test_legal_actions_menu_rules():
     # extract only when there are no records yet
     assert "extract" in _legal_actions({"records": []})
     assert "extract" not in _legal_actions({"records": [{"record_id": "r1"}]})
-    # review hidden once review_repair has run
+    # review hidden once the review-repair cap is reached
     assert "review" in _legal_actions({"records": [{"record_id": "r1"}]})
     assert "review" not in _legal_actions(
-        {"records": [{"record_id": "r1"}], "review_repair_used": True}
+        {
+            "records": [{"record_id": "r1"}],
+            "review_repair_count": 2,
+            "max_review_repair_count": 2,
+        }
     )
     # forced critique locks the menu
     assert _legal_actions({"forced_critique": True}) == ["critique", "finish"]
+
+
+def test_parse_issues_drops_placeholder_and_unknown_fields():
+    from app.agent.agent_tools import _parse_issues
+
+    raw = json.dumps(
+        {
+            "issues": [
+                {"record_id": "r1", "field": "FieldName", "op": "set", "value": "x"},
+                {"record_id": "r1", "field": "PROTEIN", "op": "set", "value": "NA"},
+                {"record_id": "r2", "field": "FieldName", "op": "delete"},
+            ]
+        }
+    )
+    issues = _parse_issues(raw, ["mutation", "protein"])
+    # the placeholder set is dropped, a case variant maps to the canonical name,
+    # and a delete (which acts on the whole record) is not field-checked
+    assert [(i["record_id"], i["field"], i["op"]) for i in issues] == [
+        ("r1", "protein", "set"),
+        ("r2", "FieldName", "delete"),
+    ]
+    # without a field list the parser behaves as before
+    assert len(_parse_issues(raw)) == 3
+
+
+def test_legal_actions_remove_critique_once_the_rounds_are_spent():
+    from app.agent.extraction_agent import _legal_actions
+
+    base = {"records": [{"record_id": "r1"}], "max_critique_rounds": 2}
+    assert "critique" in _legal_actions({**base, "critique_rounds": 1})
+    capped = _legal_actions({**base, "critique_rounds": 2})
+    assert "critique" not in capped
+    assert "repair" not in capped  # nothing open to apply
+    assert "repair" in _legal_actions({**base, "critique_rounds": 2, "issues": [{"record_id": "r1"}]})
+    assert "review" in capped and "finish" in capped
+    # a forced critique cannot reopen a spent critique budget
+    assert _legal_actions({**base, "critique_rounds": 2, "forced_critique": True}) == ["finish"]
+    # no cap in state means no cap (older callers and tests)
+    assert "critique" in _legal_actions({"records": [{"record_id": "r1"}], "critique_rounds": 50})
+
+
+def _alignment_state(records: list[dict]):
+    from app.models import PaperResult, PaperStatus
+
+    paper = PaperResult(external_id="pubmed:1", status=PaperStatus.ACCEPTED, records=records)
+    return SimpleNamespace(result=SimpleNamespace(papers=[paper]))
+
+
+def _alignment_template(numbering_hint):
+    from app.models import AlignmentTemplate
+
+    return AlignmentTemplate.from_dict(
+        {
+            "mapping": {
+                "mutation": "mutation",
+                "protein": "protein",
+                "numbering_hint": numbering_hint,
+            },
+            "references": {"global_fasta": ">x MK"},
+            "output_fields": [],
+        }
+    )
+
+
+def test_alignment_records_carry_the_numbering_hint_when_it_is_mapped():
+    from app.pipeline.alignment_stage import _build_extracted_records
+
+    state = _alignment_state([{"mutation": "E1G", "protein": "NA", "numbering": "N2"}])
+    mapped = _build_extracted_records(state, _alignment_template("numbering"))
+    assert mapped[0].numbering_hint == "N2"
+    unmapped = _build_extracted_records(state, _alignment_template(None))
+    assert unmapped[0].numbering_hint is None
+
+
+_AA_FIELDS = {"mutation": "mutation", "neutral_residue": "Neutral_AA", "negative_residue": "Negative_AA"}
+
+
+def _derive(record: dict, overwrite: bool = True) -> dict:
+    from app.agent.derive import residue_pair_by_direction
+
+    residue_pair_by_direction([record], _AA_FIELDS, overwrite)
+    return record
+
+
+def test_residue_pair_negative_effect_keeps_reference_neutral():
+    r = _derive({"mutation": "G72E", "effect_direction": "negative"})
+    assert (r["Neutral_AA"], r["Negative_AA"]) == ("G", "E")
+    assert r["_effect_direction"] == "negative" and "effect_direction" not in r
+    assert "direction=negative" in r["_aa_basis"]
+
+
+def test_residue_pair_positive_effect_swaps_the_residues():
+    """The two restorative cases in the real runs: the substitution recovers activity."""
+    n245s = _derive({"mutation": "N245S", "effect_direction": "positive"})
+    assert (n245s["Neutral_AA"], n245s["Negative_AA"]) == ("S", "N")
+    h468p = _derive({"mutation": "H468P", "effect_direction": "positive"})
+    assert (h468p["Neutral_AA"], h468p["Negative_AA"]) == ("P", "H")
+
+
+def test_residue_pair_no_effect_keeps_the_current_notation():
+    r = _derive({"mutation": "D77N", "effect_direction": "neutral"})
+    assert (r["Neutral_AA"], r["Negative_AA"]) == ("D", "N")
+
+
+def test_residue_pair_unknown_direction_claims_no_pair():
+    r = _derive({"mutation": "D77N", "effect_direction": "unknown", "Neutral_AA": "D", "Negative_AA": "N"})
+    assert r["Neutral_AA"] is None and r["Negative_AA"] is None
+
+
+def test_residue_pair_without_a_label_leaves_the_model_values_alone():
+    r = _derive({"mutation": "D77N", "Neutral_AA": "D", "Negative_AA": "N"})
+    assert (r["Neutral_AA"], r["Negative_AA"]) == ("D", "N")
+    assert "_aa_basis" not in r
+
+
+def test_residue_pair_ignores_an_unrecognised_label_and_non_substitutions():
+    assert "_aa_basis" not in _derive({"mutation": "D77N", "effect_direction": "harmful"})
+    combo = _derive({"mutation": "K156E/N158D", "effect_direction": "negative"})
+    assert combo.get("Neutral_AA") is None
+
+
+def test_residue_pair_label_is_authoritative_over_the_models_letters_at_extraction():
+    r = _derive({"mutation": "G72E", "effect_direction": "negative", "Neutral_AA": "E", "Negative_AA": "G"})
+    assert (r["Neutral_AA"], r["Negative_AA"]) == ("G", "E")
+
+
+def test_residue_pair_after_extraction_fills_cleared_fields_but_keeps_explicit_ones():
+    cleared = _derive({"mutation": "G72E", "_effect_direction": "negative",
+                       "Neutral_AA": None, "Negative_AA": None}, overwrite=False)
+    assert (cleared["Neutral_AA"], cleared["Negative_AA"]) == ("G", "E")
+    explicit = _derive({"mutation": "G72E", "_effect_direction": "negative",
+                        "Neutral_AA": "X", "Negative_AA": "Y"}, overwrite=False)
+    assert (explicit["Neutral_AA"], explicit["Negative_AA"]) == ("X", "Y")
+
+
+def _aa_ctx() -> ExtractionContext:
+    from app.agent import derive
+
+    names = ["mutation", "protein", "Subtype", "Neutral_AA", "Negative_AA"]
+    context = ExtractionContext(
+        goal="g", fields=[ExtractionField(name=n, description="d") for n in names]
+    )
+    context._domain_post_processors = derive.resolve_post_processors(context, "virology")
+    return context
+
+
+def test_post_processors_resolve_from_the_virology_pack_only():
+    from app.agent import derive
+
+    context = _aa_ctx()
+    assert context._domain_post_processors == [
+        {"name": "residue_pair_by_direction", "fields": _AA_FIELDS}
+    ]
+    assert derive.resolve_post_processors(context, None) == []
+    other = ExtractionContext(goal="g", fields=[ExtractionField(name="mutation", description="d")])
+    assert derive.resolve_post_processors(other, "virology") == []  # roles unmatched, so skipped
+
+
+def test_a_critique_that_clears_the_residues_cannot_undo_the_rule():
+    """Regression: a critique cleared Neutral_AA and Negative_AA on 19 records because
+    the text names no pair. The rule re-derives them after every tool step."""
+    from app.agent.extraction_agent import _run_auto_checks
+
+    state = _agentic_state()
+    state["records"] = [
+        {"mutation": "G72E", "protein": "HA", "Subtype": "H9N2", "_effect_direction": "negative",
+         "Neutral_AA": None, "Negative_AA": None}
+    ]
+    _run_auto_checks(state, _aa_ctx())
+    assert (state["records"][0]["Neutral_AA"], state["records"][0]["Negative_AA"]) == ("G", "E")
+
+
+def test_extraction_derives_the_residues_from_the_direction_label():
+    from app.agent.agent_tools import agentic_extract
+
+    lines = [
+        json.dumps({"mutation": "G72E", "protein": "HA", "Subtype": "H9N2", "effect_direction": "negative",
+                    "Neutral_AA": "E", "Negative_AA": "G"}),
+        json.dumps({"mutation": "N245S", "protein": "HA", "Subtype": "H9N2", "effect_direction": "positive"}),
+        json.dumps({"mutation": "T129K", "protein": "HA", "Subtype": "H9N2", "effect_direction": "unknown",
+                    "Neutral_AA": "T", "Negative_AA": "K"}),
+    ]
+    client = _ReviewClient([chr(10).join(lines)])
+    paper = Paper(external_id="pubmed:1", title="t", full_text="text")
+    records, _summary = asyncio.run(
+        agentic_extract(client, _ReviewState(), paper, _aa_ctx(), None, "text")
+    )
+    got = {r["mutation"]: (r["Neutral_AA"], r["Negative_AA"]) for r in records}
+    assert got == {"G72E": ("G", "E"), "N245S": ("S", "N"), "T129K": (None, None)}
 
 
 def test_parse_decision_edge_cases():
@@ -1045,6 +1764,58 @@ def test_run_paper_agent_cancelled():
     assert error == "cancelled"
 
 
+class _OscillatingLLM(_AgentStubLLM):
+    """A critique that raises the same issues every round and a repair that closes them."""
+
+    ISSUES = [
+        {"record_id": "r1", "field": "protein", "op": "set", "issue": "x", "evidence": "H274Y", "value": "NA"},
+        {"record_id": "r1", "field": "mutation", "op": "set", "issue": "y", "evidence": "H274Y", "value": "H274Y"},
+    ]
+
+    async def chat(self, run_id, messages, *, max_tokens=1024, call_type="chat", **kwargs):
+        if call_type == "agentic_critique":
+            self.calls.append(call_type)
+            return json.dumps({"issues": self.ISSUES})
+        if call_type == "agentic_repair":
+            self.calls.append(call_type)
+            fixes = [
+                {"record_id": i["record_id"], "field": i["field"], "op": "set",
+                 "status": "applied", "value": i["value"], "reason": "r"}
+                for i in self.ISSUES
+            ]
+            return json.dumps({"fixes": fixes})
+        return await super().chat(run_id, messages, max_tokens=max_tokens, call_type=call_type, **kwargs)
+
+
+def _run_oscillating(max_rounds: int, decisions: list[str]) -> _OscillatingLLM:
+    from app.agent.extraction_agent import run_paper_agent
+
+    stub = _OscillatingLLM(
+        decisions=decisions, extract_response='{"mutation": "H274Y", "protein": "WRONG"}\n'
+    )
+    state = _agent_run_state(stub, max_steps=30)
+    state.settings.agent_max_critique_rounds = max_rounds
+    paper = _agent_paper()
+    _inject_agent_ctx(state, stub, paper)
+    status, _records, error, _steps = asyncio.run(run_paper_agent(state, _agentic_ctx(), paper))
+    assert status == "accepted"
+    return stub
+
+
+def test_critique_loop_stops_at_the_round_cap():
+    decisions = ['{"action": "extract"}'] + ['{"action": "critique"}', '{"action": "repair"}'] * 6
+    stub = _run_oscillating(2, decisions)
+    assert stub.calls.count("agentic_critique") == 2
+
+
+def test_critique_loop_stops_when_it_re_raises_what_repair_closed():
+    """With a generous round cap, the second critique re-raises both issues the
+    first repair closed, which is the oscillation signature, so critique is ended."""
+    decisions = ['{"action": "extract"}'] + ['{"action": "critique"}', '{"action": "repair"}'] * 6
+    stub = _run_oscillating(99, decisions)
+    assert stub.calls.count("agentic_critique") == 2
+
+
 def test_review_repair_improves_and_keeps():
     """review -> review_repair: repair fixes the flagged field, re-review accepts."""
     from app.agent.extraction_agent import _AGENTIC_CTX_HOLDER, AgenticCtx, run_paper_agent
@@ -1130,9 +1901,152 @@ def test_review_repair_reverts_without_improvement():
         text=paper.full_text,
     )
     update = asyncio.run(_review_repair(state))
-    assert update["review_repair_used"] is True
+    assert update["review_repair_count"] == 1
     assert update["records"][0]["protein"] == "NA"  # snapshot restored
     assert "_reviewer_verdict" in update["records"][0]
+
+
+def test_post_review_reextract_forces_second_review():
+    """PubMed scenario: review -> repair deletes -> extract (rebuild) -> forced
+    second review.
+
+    A post-review re-extract must bump the extraction generation, arm
+    forced_review, and route the next step to review_repair even if the model
+    chooses finish — the fresh records cannot silently bypass the review gate.
+    The review must delete a record so extract becomes legal afterwards
+    (extract requires empty records or a deletion), mirroring the real run.
+    """
+    from app.agent.extraction_agent import run_paper_agent
+
+    class _ReviewDeleteStub(_AgentStubLLM):
+        """Review rejects r1 once, then accepts; repair applies the delete."""
+
+        async def chat(self, run_id, messages, *, max_tokens=1024, call_type="chat", **kwargs):
+            if call_type == "agentic_review":
+                self.calls.append(call_type)
+                if not self._reviewed_once:
+                    self._reviewed_once = True
+                    return (
+                        '{"verdicts": [{"record_id": "r1",'
+                        ' "verdict": "reject", "note": "not supported"}]}'
+                    )
+                return (
+                    '{"verdicts": [{"record_id": "r1",'
+                    ' "verdict": "accept", "note": "ok"}]}'
+                )
+            if call_type == "agentic_repair":
+                self.calls.append(call_type)
+                return (
+                    '{"fixes": [{"record_id": "r1", "field": "mutation",'
+                    ' "op": "delete", "status": "applied"}]}'
+                )
+            return await super().chat(run_id, messages, max_tokens=max_tokens, call_type=call_type, **kwargs)
+
+        _reviewed_once = False
+
+    stub = _ReviewDeleteStub(
+        decisions=[
+            '{"action": "extract"}',
+            '{"action": "review"}',
+            '{"action": "extract"}',  # post-review rebuild
+            '{"action": "finish"}',  # must be overridden by forced_review
+            '{"action": "finish"}',
+        ],
+        extract_response='{"mutation": "H274Y", "protein": "NA"}\n',
+    )
+    state = _agent_run_state(stub)
+    paper = _agent_paper()
+    _inject_agent_ctx(state, stub, paper)
+
+    status, records, error, _job_steps = asyncio.run(
+        run_paper_agent(state, _agentic_ctx(), paper)
+    )
+    assert status == "accepted"
+    assert error is None
+    # review ran in two rounds: the initial review_repair (initial review +
+    # re-review after repair = 2 calls) and the forced post-rebuild round
+    # (initial review only, no issues = 1 call)
+    assert stub.calls.count("agentic_review") == 3
+    assert len(records) == 1
+    # the shipped record carries a verdict from its current extraction generation
+    assert records[0].get("_reviewed_generation") == 2
+    assert records[0].get("_review_status") != "pending"
+
+
+def test_review_repair_count_caps_review_passes():
+    """Ping-pong guard: review passes are bounded by max_review_repair_count."""
+    from app.agent.extraction_agent import _legal_actions, route_after_decide
+
+    state = {
+        "records": [{"record_id": "r1"}],
+        "review_repair_count": 2,
+        "max_review_repair_count": 2,
+    }
+    assert "review" not in _legal_actions(state)
+    assert (
+        route_after_decide({**state, "decision": {"action": "review"}}) == "decide"
+    )
+
+
+def test_budget_halt_with_forced_review_marks_records_unreviewed():
+    """Budget exhaustion with a pending forced review must not ship records as
+    reviewed: they are quarantined as unreviewed and the finish reason says so.
+
+    The review deletes a record so the post-review extract is legal; the
+    budget (max_steps=3) then halts before the forced review can run.
+    """
+    from app.agent.extraction_agent import run_paper_agent
+
+    class _ReviewDeleteStub(_AgentStubLLM):
+        """Review rejects r1 once; repair applies the delete."""
+
+        async def chat(self, run_id, messages, *, max_tokens=1024, call_type="chat", **kwargs):
+            if call_type == "agentic_review":
+                self.calls.append(call_type)
+                if not self._reviewed_once:
+                    self._reviewed_once = True
+                    return (
+                        '{"verdicts": [{"record_id": "r1",'
+                        ' "verdict": "reject", "note": "not supported"}]}'
+                    )
+                return (
+                    '{"verdicts": [{"record_id": "r1",'
+                    ' "verdict": "accept", "note": "ok"}]}'
+                )
+            if call_type == "agentic_repair":
+                self.calls.append(call_type)
+                return (
+                    '{"fixes": [{"record_id": "r1", "field": "mutation",'
+                    ' "op": "delete", "status": "applied"}]}'
+                )
+            return await super().chat(run_id, messages, max_tokens=max_tokens, call_type=call_type, **kwargs)
+
+        _reviewed_once = False
+
+    stub = _ReviewDeleteStub(
+        decisions=[
+            '{"action": "extract"}',
+            '{"action": "review"}',
+            '{"action": "extract"}',  # post-review rebuild arms forced_review
+            # budget (max_steps=3) halts before the forced review can run
+        ],
+        extract_response='{"mutation": "H274Y", "protein": "NA"}\n',
+    )
+    state = _agent_run_state(stub, max_steps=3)
+    paper = _agent_paper()
+    _inject_agent_ctx(state, stub, paper)
+
+    status, records, error, _job_steps = asyncio.run(
+        run_paper_agent(state, _agentic_ctx(), paper)
+    )
+    assert status == "accepted"
+    assert error is not None
+    assert "step budget exhausted" in error
+    assert "unreviewed_records" in error
+    assert len(records) == 1
+    # the rebuilt record never got a verdict from generation 2 -> explicit pending
+    assert records[0].get("_review_status") == "pending"
+    assert "unreviewed" in (records[0].get("_quarantine_reason") or "")
 
 
 def test_run_paper_agent_status_is_lowercase_enum_value():
@@ -1513,52 +2427,13 @@ def test_alignment_template_validate_flags_unknown_fields():
     assert "Subtype" in problems[0]
 
 
-def test_datasets_table_has_alignment_template_column():
-    """The migration must add alignment_template to pre-existing databases."""
-    import sqlite3
-
-    from app import db
-
-    conn = sqlite3.connect(":memory:")
-    conn.row_factory = sqlite3.Row
-    try:
-        conn.execute(
-            "CREATE TABLE datasets (name TEXT PRIMARY KEY, fields TEXT NOT NULL, "
-            "created_at TIMESTAMP)"
-        )
-        conn.execute("CREATE TABLE runs (run_id TEXT PRIMARY KEY)")
-        db._migrate(conn)
-        cols = {r["name"] for r in conn.execute("PRAGMA table_info(datasets)")}
-        assert "alignment_template" in cols
-    finally:
-        conn.close()
-
-
 def test_dataset_store_alignment_template_crud():
-    """save/get/clear round-trip on a real dataset row."""
-    import sqlite3
-    import tempfile
+    """save/get/clear round-trip on a file-based dataset."""
+    from app.pipeline import dataset_store, filestore
 
-    from app.pipeline import dataset_store
-
-    path = tempfile.mktemp(suffix=".db")
-
-    def _connect():
-        conn = sqlite3.connect(path)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys=ON")
-        return conn
-
-    setup = sqlite3.connect(path)
-    setup.row_factory = sqlite3.Row
-    setup.executescript(SCHEMA)
-    from app import db as app_db
-
-    app_db._migrate(setup)
-    setup.close()
-
-    original_connect = dataset_store.connect
-    dataset_store.connect = _connect
+    root = Path(tempfile.mkdtemp())
+    original = filestore.output_root
+    filestore.output_root = lambda: root
     try:
         dataset_store.create_dataset(
             DatasetCreate(
@@ -1581,35 +2456,18 @@ def test_dataset_store_alignment_template_crud():
         except dataset_store.DatasetNotFoundError:
             pass
     finally:
-        dataset_store.connect = original_connect
-        Path(path).unlink(missing_ok=True)
+        filestore.output_root = original
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def test_dataset_store_alignment_columns_and_rowids():
-    """write_records returns rowids; alignment columns can be added and filled."""
-    import sqlite3
-    import tempfile
+    """write_records returns (external_id, record_index) keys; alignment columns
+    are appended and filled by key."""
+    from app.pipeline import dataset_store, filestore
 
-    from app.pipeline import dataset_store
-
-    path = tempfile.mktemp(suffix=".db")
-
-    def _connect():
-        conn = sqlite3.connect(path)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys=ON")
-        return conn
-
-    setup = sqlite3.connect(path)
-    setup.row_factory = sqlite3.Row
-    setup.executescript(SCHEMA)
-    from app import db as app_db
-
-    app_db._migrate(setup)
-    setup.close()
-
-    original_connect = dataset_store.connect
-    dataset_store.connect = _connect
+    root = Path(tempfile.mkdtemp())
+    original = filestore.output_root
+    filestore.output_root = lambda: root
     try:
         dataset_store.create_dataset(
             DatasetCreate(
@@ -1617,7 +2475,7 @@ def test_dataset_store_alignment_columns_and_rowids():
                 fields=[ExtractionField(name="mutation", description="m")],
             )
         )
-        rowids = dataset_store.write_records(
+        keys = dataset_store.write_records(
             "rowidtest",
             ["mutation"],
             [
@@ -1641,13 +2499,11 @@ def test_dataset_store_alignment_columns_and_rowids():
                 },
             ],
         )
-        assert len(rowids) == 2
-        assert all(isinstance(r, int) for r in rowids)
+        assert keys == [("pubmed:1", 0), ("pubmed:2", 1)]
 
-        dataset_store.ensure_alignment_columns("rowidtest", ["status", "identity"])
         dataset_store.update_alignment_results(
             "rowidtest",
-            rowids,
+            keys,
             ["status", "identity"],
             [{"status": "mapped", "identity": 0.97}, {"status": "", "identity": ""}],
         )
@@ -1657,8 +2513,8 @@ def test_dataset_store_alignment_columns_and_rowids():
         assert records[1]["alignment_status"] == ""
         assert records[1]["alignment_identity"] == ""
     finally:
-        dataset_store.connect = original_connect
-        Path(path).unlink(missing_ok=True)
+        filestore.output_root = original
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def test_alignment_stage_builds_and_merges_records():
@@ -2656,7 +3512,7 @@ def test_attach_alignment_log_is_idempotent(tmp_path):
         assert handler1 is handler2
         assert path1 == path2
         assert path1.name == "alignment.log"
-        assert path1.parent.name == "sequence_alignment"
+        assert path1.parent == tmp_path
 
         get_logger("mapper").info("hello alignment log")
         for h in root.handlers:
@@ -2802,6 +3658,54 @@ def test_resolver_tries_exact_strain_fully_before_year_variants():
     # The year respelling is only tried if the exact strain yields nothing.
     assert not any('"A/Duck/X/1/03"' in q for _, q in client.searches)
     assert not any("fallback_strain_variant" in w for w in result.warnings)
+
+
+def test_resolver_falls_back_to_unquoted_query_when_phrase_search_misses():
+    """A quoted term is an NCBI phrase search and only matches a complete value.
+
+    Depositors append the serotype to ``/strain`` while ``clean_strain`` strips
+    it, so the cleaned name is a prefix of the stored value and the quoted query
+    returns nothing. The unquoted spelling must still be tried.
+    """
+    from seq_alignment.ncbi.genbank import CdsFeature, GenBankRecord
+    from seq_alignment.ncbi import resolver as resolver_module
+
+    def rec(acc, n):
+        cds = CdsFeature(location="1..9", protein_id=acc + "_p", product="hemagglutinin", gene="HA", translation="M" * n)
+        return GenBankRecord(locus=acc, accession=acc, version=acc + ".1", definition="Influenza A virus",
+                             organism="Influenza A virus", cds_features=[cds])
+
+    class FakeClient:
+        def __init__(self):
+            self.searches = []
+
+        def esearch(self, db, query, retmax=5):
+            self.searches.append((db, query))
+            # Only the unquoted spelling matches the record's /strain value.
+            if query.startswith('"'):
+                return []
+            if "A/chicken/Pakistan/UDL-01/2008" in query:
+                return ["hit"]
+            return []
+
+        def efetch_genbank(self, db, acc):
+            return acc
+
+    original = resolver_module.parse_genbank
+    resolver_module.parse_genbank = lambda text: [rec("HIT", 560)]
+    try:
+        client = FakeClient()
+        result = resolver_module.BackgroundResolver(client, {"HA": 566}).resolve(
+            "A/chicken/Pakistan/UDL-01/2008", "HA", "H9N2"
+        )
+    finally:
+        resolver_module.parse_genbank = original
+
+    assert result.found
+    assert result.accession == "HIT_p"
+    # Quoting is still attempted first, so exact-match strains keep their precision.
+    assert client.searches[0][1].startswith('"')
+    assert any(not q.startswith('"') for _, q in client.searches)
 
 
 def test_coverage_counts_only_reference_residues_the_query_covers():
