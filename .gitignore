@@ -12,3 +12,4 @@ venv/
 *.db-wal
 *about.md
 /results/
+/scripts/
