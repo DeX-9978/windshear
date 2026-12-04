@@ -1,9 +1,56 @@
+"""File-based run persistence (no database).
+
+Layout (see app/pipeline/filestore.py):
+    output/<run_id>/run.json           run status/totals (rewritten on update)
+    output/<run_id>/papers.tsv         one row per paper
+    output/<run_id>/events.jsonl       one JSON object per line (line number = id)
+    output/<run_id>/agent_steps.jsonl  one JSON object per line
+    output/<run_id>.zip                zipped at terminal state (dir removed)
+
+All functions keep the signatures the SQLite version had, so callers and tests
+are unaffected. LLM prompt/response transcripts live in logs/agent/<run_id>.log
+(LLMClient._append_log); the old llm_calls table is gone.
+"""
+
 from __future__ import annotations
 
 import json
 
-from app.db import connect
 from app.models import PaperResult, json_default
+from app.pipeline import filestore
+
+_PAPERS_HEADER = [
+    "external_id",
+    "title",
+    "authors",
+    "year",
+    "source",
+    "doi",
+    "url",
+    "status",
+    "stop_reason",
+    "records",
+    "triage_reason",
+    "error",
+]
+
+_RUN_FIELDS = [
+    "run_id",
+    "status",
+    "input_type",
+    "query",
+    "reformulated_query",
+    "context",
+    "dataset_name",
+    "domain",
+    "total_papers",
+    "total_records",
+    "total_failed",
+    "error",
+    "created_at",
+    "completed_at",
+    "duration_ms",
+]
 
 
 def create_run_row(
@@ -14,21 +61,23 @@ def create_run_row(
     context: dict,
     dataset_name: str | None,
 ) -> None:
-    conn = connect()
-    try:
-        with conn:
-            conn.execute(
-                "INSERT INTO runs (run_id, status, input_type, query, context, dataset_name) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (run_id, "pending", input_type, query, json.dumps(context), dataset_name),
-            )
-    finally:
-        conn.close()
+    from app.models import now_iso
+
+    filestore._atomic_write_json(
+        filestore.run_dir(run_id) / "run.json",
+        {
+            "run_id": run_id,
+            "status": "pending",
+            "input_type": input_type,
+            "query": query,
+            "context": context,
+            "dataset_name": dataset_name,
+            "created_at": now_iso(),
+        },
+    )
 
 
 def update_run_row(run_id: str, **fields) -> None:
-    if not fields:
-        return
     allowed = {
         "status",
         "reformulated_query",
@@ -40,45 +89,37 @@ def update_run_row(run_id: str, **fields) -> None:
         "completed_at",
         "duration_ms",
     }
-    cols = {k: v for k, v in fields.items() if k in allowed}
-    if not cols:
+    updates = {k: v for k, v in fields.items() if k in allowed}
+    if not updates:
         return
-    set_clause = ", ".join(f"{k} = ?" for k in cols)
-    values = list(cols.values()) + [run_id]
-    conn = connect()
-    try:
-        with conn:
-            conn.execute(f"UPDATE runs SET {set_clause} WHERE run_id = ?", values)
-    finally:
-        conn.close()
+    row = filestore.read_json(filestore.run_dir(run_id) / "run.json")
+    if row is None:
+        return
+    row.update(updates)
+    filestore._atomic_write_json(filestore.run_dir(run_id) / "run.json", row)
 
 
 def write_paper_row(run_id: str, paper: PaperResult) -> None:
-    conn = connect()
-    try:
-        with conn:
-            conn.execute(
-                "INSERT INTO papers (run_id, external_id, title, authors, year, source, doi, url, "
-                "status, stop_reason, records, triage_reason, error) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    run_id,
-                    paper.external_id,
-                    paper.title,
-                    json.dumps(paper.authors),
-                    paper.year,
-                    paper.source,
-                    paper.doi,
-                    paper.url,
-                    paper.status.value if hasattr(paper.status, "value") else paper.status,
-                    paper.stop_reason,
-                    json.dumps(paper.records, default=json_default) if paper.records is not None else None,
-                    paper.triage_reason,
-                    paper.error,
-                ),
-            )
-    finally:
-        conn.close()
+    filestore.append_tsv_row(
+        filestore.run_dir(run_id) / "papers.tsv",
+        _PAPERS_HEADER,
+        [
+            paper.external_id,
+            paper.title,
+            json.dumps(paper.authors),
+            paper.year,
+            paper.source,
+            paper.doi,
+            paper.url,
+            paper.status.value if hasattr(paper.status, "value") else paper.status,
+            paper.stop_reason,
+            json.dumps(paper.records, default=json_default)
+            if paper.records is not None
+            else None,
+            paper.triage_reason,
+            paper.error,
+        ],
+    )
 
 
 def write_event_row(
@@ -91,27 +132,20 @@ def write_event_row(
     context: dict,
     severity: str,
     timestamp: str,
-) -> None:
-    conn = connect()
-    try:
-        with conn:
-            cur = conn.execute(
-                "INSERT INTO events (run_id, stage, event_type, message, paper_external_id, "
-                "context, severity, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    run_id,
-                    stage,
-                    event_type,
-                    message,
-                    paper_external_id,
-                    json.dumps(context, default=json_default),
-                    severity,
-                    timestamp,
-                ),
-            )
-            return int(cur.lastrowid)
-    finally:
-        conn.close()
+) -> int:
+    return filestore.append_jsonl(
+        filestore.run_dir(run_id) / "events.jsonl",
+        {
+            "run_id": run_id,
+            "stage": stage,
+            "event_type": event_type,
+            "message": message,
+            "paper_external_id": paper_external_id,
+            "context": context,
+            "severity": severity,
+            "timestamp": timestamp,
+        },
+    )
 
 
 def write_agent_step(
@@ -127,120 +161,104 @@ def write_agent_step(
     reasoning_text: str | None,
     duration_ms: int | None,
 ) -> None:
-    conn = connect()
-    try:
-        with conn:
-            conn.execute(
-                "INSERT INTO agent_steps (run_id, paper_external_id, step_type, step_num, "
-                "job_step_num, action, tool_args, tool_result_summary, reasoning_text, duration_ms) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    run_id,
-                    paper_external_id,
-                    step_type,
-                    step_num,
-                    job_step_num,
-                    action,
-                    tool_args,
-                    tool_result_summary,
-                    reasoning_text,
-                    duration_ms,
-                ),
-            )
-    finally:
-        conn.close()
-
-
-def write_llm_call(
-    *,
-    run_id: str,
-    paper_external_id: str | None,
-    call_type: str,
-    chunk_index: int | None,
-    record_index: int | None,
-    field_name: str | None,
-    system_prompt: str | None,
-    user_prompt: str | None,
-    raw_response: str | None,
-    duration_ms: int | None,
-    error: str | None,
-    http_status: int | None = None,
-    attempt: int | None = None,
-    model: str | None = None,
-    response_body: str | None = None,
-) -> None:
-    conn = connect()
-    try:
-        with conn:
-            conn.execute(
-                "INSERT INTO llm_calls (run_id, paper_external_id, call_type, chunk_index, "
-                "record_index, field_name, system_prompt, user_prompt, raw_response, "
-                "duration_ms, error, http_status, attempt, model, response_body) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    run_id,
-                    paper_external_id,
-                    call_type,
-                    chunk_index,
-                    record_index,
-                    field_name,
-                    system_prompt,
-                    user_prompt,
-                    raw_response,
-                    duration_ms,
-                    error,
-                    http_status,
-                    attempt,
-                    model,
-                    response_body,
-                ),
-            )
-    finally:
-        conn.close()
+    filestore.append_jsonl(
+        filestore.run_dir(run_id) / "agent_steps.jsonl",
+        {
+            "run_id": run_id,
+            "paper_external_id": paper_external_id,
+            "step_type": step_type,
+            "step_num": step_num,
+            "job_step_num": job_step_num,
+            "action": action,
+            "tool_args": tool_args,
+            "tool_result_summary": tool_result_summary,
+            "reasoning_text": reasoning_text,
+            "duration_ms": duration_ms,
+        },
+    )
 
 
 def get_run_row(run_id: str) -> dict | None:
-    conn = connect()
+    text = filestore.read_run_file(run_id, "run.json")
+    if not text:
+        return None
     try:
-        row = conn.execute("SELECT * FROM runs WHERE run_id = ?", (run_id,)).fetchone()
-        return dict(row) if row else None
-    finally:
-        conn.close()
+        return json.loads(text)
+    except ValueError:
+        return None
 
 
 def list_run_rows(limit: int = 50) -> list[dict]:
-    conn = connect()
-    try:
-        rows = conn.execute(
-            "SELECT run_id, status, input_type, query, dataset_name, total_papers, "
-            "total_records, total_failed, error, created_at, completed_at, duration_ms "
-            "FROM runs ORDER BY created_at DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
-        return [dict(r) for r in rows]
-    finally:
-        conn.close()
+    """Scan output/ for run.json (live dirs and zips), newest first."""
+    root = filestore.output_root()
+    if not root.is_dir():
+        return []
+    rows: list[tuple[str, dict]] = []
+    for entry in root.iterdir():
+        if entry.name == "datasets":
+            continue
+        run_id = entry.stem if entry.suffix == ".zip" else entry.name
+        if entry.is_dir() and entry.name != run_id:
+            continue
+        data = filestore.read_json(filestore.run_dir(run_id) / "run.json")
+        if data is None:
+            continue
+        rows.append((run_id, data))
+    rows.sort(key=lambda item: item[1].get("created_at") or "", reverse=True)
+    results = []
+    for run_id, data in rows[:limit]:
+        results.append(
+            {
+                "run_id": run_id,
+                "status": data.get("status"),
+                "input_type": data.get("input_type"),
+                "query": data.get("query"),
+                "dataset_name": data.get("dataset_name"),
+                "total_papers": data.get("total_papers"),
+                "total_records": data.get("total_records"),
+                "total_failed": data.get("total_failed"),
+                "error": data.get("error"),
+                "created_at": data.get("created_at"),
+                "completed_at": data.get("completed_at"),
+                "duration_ms": data.get("duration_ms"),
+            }
+        )
+    return results
 
 
 def get_paper_rows(run_id: str) -> list[dict]:
-    conn = connect()
-    try:
-        rows = conn.execute(
-            "SELECT * FROM papers WHERE run_id = ? ORDER BY id", (run_id,)
-        ).fetchall()
-        return [dict(r) for r in rows]
-    finally:
-        conn.close()
+    text = filestore.read_run_file(run_id, "papers.tsv")
+    if not text:
+        return []
+    lines = text.splitlines()
+    if len(lines) < 2:
+        return []
+    rows = []
+    for line in lines[1:]:
+        if not line:
+            continue
+        cells = [filestore.unescape_tsv(c) for c in line.split("\t")]
+        cells += [""] * (len(_PAPERS_HEADER) - len(cells))
+        row = dict(zip(_PAPERS_HEADER, cells))
+        row["year"] = int(row["year"]) if row["year"] else None
+        rows.append(row)
+    return rows
 
 
 def get_event_rows(run_id: str, since: int = 0) -> list[dict]:
-    conn = connect()
-    try:
-        rows = conn.execute(
-            "SELECT id, timestamp, stage, event_type, message, paper_external_id, context, severity "
-            "FROM events WHERE run_id = ? AND id > ? ORDER BY id",
-            (run_id, since),
-        ).fetchall()
-        return [dict(r) for r in rows]
-    finally:
-        conn.close()
+    text = filestore.read_run_file(run_id, "events.jsonl")
+    if not text:
+        return []
+    rows = []
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        if int(data.get("id", line_no)) <= since:
+            continue
+        data["id"] = line_no
+        rows.append(data)
+    return rows
