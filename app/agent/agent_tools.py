@@ -16,7 +16,7 @@ import json
 import re
 import unicodedata
 
-from app.agent import prompts
+from app.agent import derive, prompts
 from app.llm.client import LLMClient, messages_from
 from app.logging_setup import get_logger, log_preview
 from app.models import ExtractionContext, Paper
@@ -42,12 +42,8 @@ EFFECTS_ENUM = (
 INTERACTION_ENUM = ("none", "antibody", "hostProtein", "drug", "nucleic_acids", "other")
 
 
-def _identity_key(record: dict, identity_fields: list[str]) -> str | None:
-    """Composite identity key from the configured identity fields.
-
-    Returns None when every identity field is empty (record cannot be
-    identified, so it is never deduped away).
-    """
+def _identity_parts(record: dict, identity_fields: list[str]) -> list[str]:
+    """Normalised value of each identity field, empty string when unset."""
     parts: list[str] = []
     for field in identity_fields:
         value = record.get(field)
@@ -57,9 +53,70 @@ def _identity_key(record: dict, identity_fields: list[str]) -> str | None:
             parts.append(_loose(value))
         else:
             parts.append(str(value))
+    return parts
+
+
+def _identity_key(record: dict, identity_fields: list[str]) -> str | None:
+    """Composite identity key from the configured identity fields.
+
+    Returns None when every identity field is empty (record cannot be
+    identified, so it is never deduped away).
+    """
+    parts = _identity_parts(record, identity_fields)
     if not any(parts):
         return None
     return "|".join(parts)
+
+
+def fill_missing_fields(target: dict, source: dict) -> None:
+    """Copy each non-empty public value of ``source`` into an empty slot of ``target``."""
+    for name, value in source.items():
+        if name.startswith("_"):
+            continue
+        if target.get(name) in (None, "") and value not in (None, ""):
+            target[name] = value
+
+
+def merge_partial_identities(records: list[dict], identity_fields: list[str]) -> list[dict]:
+    """Merge a record with an empty identity part into the one record it can only be.
+
+    The same instance is often extracted twice, once with the strain and once
+    without it (the later chunk never saw the sentence naming the strain). The two
+    then have different identity keys and both survive, and a reviewer may delete
+    the complete one as a "duplicate" of the empty one. An empty part is treated as
+    unknown rather than as a value: the partial record merges into a record that
+    matches on every part it does state and states at least one part it lacks.
+
+    Only an unambiguous match merges. With two candidate strains the partial record
+    could belong to either, so it stays separate rather than risk filling the wrong
+    instance. The more specific record survives and keeps its place in the order.
+    """
+    parts = [_identity_parts(r, identity_fields) for r in records]
+    absorbed: set[int] = set()
+    for i, mine in enumerate(parts):
+        if i in absorbed or not any(mine) or all(mine):
+            continue
+        stated = [n for n, value in enumerate(mine) if value]
+        candidates = [
+            j
+            for j, other in enumerate(parts)
+            if j != i
+            and j not in absorbed
+            and all(other[n] == mine[n] for n in stated)
+            and any(other[n] for n, value in enumerate(mine) if not value)
+        ]
+        if len(candidates) != 1:
+            continue
+        target = records[candidates[0]]
+        fill_missing_fields(target, records[i])
+        absorbed.add(i)
+        log.info(
+            "agentic dedupe merged partial record %s into %s (identity %s)",
+            records[i].get("mutation"),
+            target.get("record_id"),
+            parts[candidates[0]],
+        )
+    return [r for n, r in enumerate(records) if n not in absorbed]
 
 
 def _loose(value: str) -> str:
@@ -160,8 +217,17 @@ def _parse_records(raw: str) -> list[dict]:
     return parsers.parse_json_objects(raw)
 
 
-def _parse_issues(raw: str) -> list[dict]:
-    """Parse a critique response into structured issues."""
+def _parse_issues(raw: str, valid_fields: list[str] | None = None) -> list[dict]:
+    """Parse a critique response into structured issues.
+
+    When ``valid_fields`` is given, a set or clear issue must name one of those
+    fields (matched case-insensitively and mapped to the canonical spelling).
+    Models sometimes copy the placeholder ``FieldName`` from the prompt's example
+    shape; such an issue can never be applied, yet it stays open, takes repair
+    capacity and keeps the loop going. Delete issues act on the whole record, so
+    their field is not checked.
+    """
+    canonical = {f.lower(): f for f in valid_fields} if valid_fields else None
     obj = _parse_obj(raw)
     if not obj:
         return []
@@ -177,10 +243,17 @@ def _parse_issues(raw: str) -> list[dict]:
         op = issue.get("op")
         if not record_id or not field or op not in ("set", "clear", "delete"):
             continue
+        field = str(field)
+        if canonical is not None and op != "delete":
+            known = canonical.get(field.strip().lower())
+            if known is None:
+                log.info("critique issue dropped: unknown field %r", field)
+                continue
+            field = known
         result.append(
             {
                 "record_id": str(record_id),
-                "field": str(field),
+                "field": field,
                 "op": str(op),
                 "issue": str(issue.get("issue") or ""),
                 "evidence": str(issue.get("evidence") or ""),
@@ -246,6 +319,9 @@ async def agentic_extract(
     context: ExtractionContext,
     knowledge: str | None,
     text: str,
+    *,
+    glossary: dict[str, str] | None = None,
+    glossary_field_names: list[str] | None = None,
 ) -> tuple[list[dict], str]:
     """Recall pass (find all mutations) + fill pass (complete fields per record)."""
     from app.config import settings
@@ -277,6 +353,9 @@ async def agentic_extract(
             len(all_records),
             paper.external_id,
         )
+    derived = derive.apply_post_processors(all_records, context, overwrite=True)
+    if derived:
+        log.info("agentic extract derived %d field value(s) by rule paper=%s", derived, paper.external_id)
     log.info(
         "agentic extract done paper=%s records=%d chunks=%d",
         paper.external_id,
@@ -309,7 +388,7 @@ async def agentic_critique(
         paper_id=paper.external_id,
         log_prompts=state.log_prompts,
     )
-    issues = _parse_issues(raw)
+    issues = _parse_issues(raw, [f.name for f in context.fields])
     by_op: dict[str, int] = {}
     for issue in issues:
         by_op[issue["op"]] = by_op.get(issue["op"], 0) + 1
@@ -369,6 +448,8 @@ async def agentic_repair(
             continue
         issue_key = (issue["record_id"], issue["field"], issue["op"])
         if fix["status"] == "applied":
+            if issue["op"] == "delete":
+                _keep_duplicate_data(record, issue, by_id)
             _apply_fix(record, issue, fix)
             applied.add(issue_key)
             resolved.add(issue_key)
@@ -402,6 +483,26 @@ async def agentic_repair(
     return resolved, summary
 
 
+_DUPLICATE_OF = re.compile(r"duplicate of (r[0-9]+)", re.IGNORECASE)
+
+
+def _keep_duplicate_data(record: dict, issue: dict, by_id: dict) -> None:
+    """Before deleting a record as a duplicate, give its data to the record it duplicates.
+
+    The critique names the survivor ("Duplicate of r42") but does not check which copy
+    is the richer one. In one run it deleted seven copies that carried the strain and
+    kept the seven empty ones. Filling the survivor's gaps first means a wrong choice
+    of which copy to keep no longer loses data.
+    """
+    match = _DUPLICATE_OF.search(str(issue.get("issue") or ""))
+    if not match:
+        return
+    survivor = by_id.get(match.group(1))
+    if survivor is None or survivor is record or survivor.get("_deleted"):
+        return
+    fill_missing_fields(survivor, record)
+
+
 def _apply_fix(record: dict, issue: dict, fix: dict) -> None:
     op = issue["op"]
     field = issue["field"]
@@ -414,6 +515,45 @@ def _apply_fix(record: dict, issue: dict, fix: dict) -> None:
         record["_deleted"] = True
 
 
+# Notes stamped on records the reviewer failed to cover. They mark a gap in the
+# review itself, not a defect in the record, so there is nothing for repair to fix.
+REVIEW_UNCOVERED_NOTE = "not covered by any reviewer verdict"
+REVIEW_UNPARSEABLE_NOTE = "reviewer response could not be parsed"
+REVIEW_GAP_NOTES = (REVIEW_UNCOVERED_NOTE, REVIEW_UNPARSEABLE_NOTE)
+
+
+def is_review_gap(note: str | None) -> bool:
+    """True when a reviewer note records a review failure rather than a record defect."""
+    return bool(note) and any(str(note).startswith(n) for n in REVIEW_GAP_NOTES)
+
+
+def _review_response_status(raw: str) -> str:
+    """Classify a review response: ``ok``, ``truncated`` or ``unparseable``.
+
+    A response that only parses after the truncation repair was cut off mid-object.
+    ``LLMClient.chat`` retries a length stop only when the content is empty, so a
+    partial verdict list reaches the caller looking like a complete answer.
+    """
+    from app.llm import parsers
+
+    text = parsers.strip_json_fence(parsers.strip_think_block(raw or ""))
+    try:
+        if isinstance(json.loads(text), dict):
+            return "ok"
+    except (json.JSONDecodeError, ValueError):
+        pass
+    try:
+        if isinstance(json.loads(parsers.try_repair_truncated_json(text)), dict):
+            return "truncated"
+    except (json.JSONDecodeError, ValueError):
+        pass
+    try:
+        parsers.parse_json_object(raw or "")
+        return "ok"  # a complete object wrapped in prose
+    except ValueError:
+        return "unparseable"
+
+
 async def agentic_review(
     client: LLMClient,
     state: RunState,
@@ -422,39 +562,86 @@ async def agentic_review(
     knowledge: str | None,
     text: str,
     records: list[dict],
+    *,
+    batch_size: int | None = None,
 ) -> str:
-    """Per-record verdicts (accept/flag/reject) with notes."""
+    """Per-record verdicts (accept/flag/reject) with notes, in bounded batches.
+
+    A single call cannot emit verdicts for the 60+ records a long paper yields, and
+    a truncated answer used to leave the unseen records silently accepted. Records
+    are reviewed ``batch_size`` at a time, and any record the reviewer did not cover
+    is flagged instead of accepted. A well-formed empty verdict list still means
+    "nothing to report" and stamps nothing.
+    """
     if not records:
         return "no records to review"
-    system = prompts.AGENTIC_REVIEW_SYSTEM
-    user = prompts.agentic_review_user(context, knowledge, text, records)
-    raw = await client.chat(
-        state.run_id,
-        messages_from(system, user),
-        max_tokens=4000,
-        call_type="agentic_review",
-        paper_id=paper.external_id,
-        log_prompts=state.log_prompts,
-    )
-    verdicts = _parse_verdicts(raw)
-    for record in records:
-        verdict = verdicts.get(record.get("record_id"))
-        if verdict:
-            record["_reviewer_verdict"] = verdict["verdict"]
-            record["_reviewer_note"] = verdict["note"]
-    flagged = sum(1 for v in verdicts.values() if v["verdict"] == "flag")
-    rejected = sum(1 for v in verdicts.values() if v["verdict"] == "reject")
-    accepted = sum(1 for v in verdicts.values() if v["verdict"] == "accept")
+    if batch_size is None:
+        from app.config import settings
+
+        batch_size = settings.review_batch_size
+    batch_size = max(1, int(batch_size))
+
+    verdict_count = flagged = rejected = accepted = uncovered = 0
+    batches = [records[i : i + batch_size] for i in range(0, len(records), batch_size)]
+    for number, batch in enumerate(batches, start=1):
+        user = prompts.agentic_review_user(context, knowledge, text, batch)
+        raw = await client.chat(
+            state.run_id,
+            messages_from(prompts.AGENTIC_REVIEW_SYSTEM, user),
+            max_tokens=8000,
+            call_type="agentic_review",
+            paper_id=paper.external_id,
+            chunk_index=number - 1,
+            log_prompts=state.log_prompts,
+        )
+        status = _review_response_status(raw)
+        verdicts = _parse_verdicts(raw)
+        for record in batch:
+            verdict = verdicts.get(record.get("record_id"))
+            if verdict:
+                record["_reviewer_verdict"] = verdict["verdict"]
+                record["_reviewer_note"] = verdict["note"]
+        if status == "unparseable":
+            gap_note = REVIEW_UNPARSEABLE_NOTE
+        elif status == "truncated" or verdicts:
+            gap_note = REVIEW_UNCOVERED_NOTE
+        else:
+            gap_note = None  # well-formed and empty: the reviewer found nothing to report
+        if gap_note:
+            for record in batch:
+                if record.get("record_id") not in verdicts:
+                    record["_reviewer_verdict"] = "flag"
+                    record["_reviewer_note"] = gap_note
+                    uncovered += 1
+            if status != "ok":
+                log.warning(
+                    "agentic review batch %d/%d paper=%s response %s; "
+                    "flagged the records it did not cover",
+                    number,
+                    len(batches),
+                    paper.external_id,
+                    status,
+                )
+        verdict_count += len(verdicts)
+        flagged += sum(1 for v in verdicts.values() if v["verdict"] == "flag")
+        rejected += sum(1 for v in verdicts.values() if v["verdict"] == "reject")
+        accepted += sum(1 for v in verdicts.values() if v["verdict"] == "accept")
     log.info(
-        "agentic review done paper=%s verdicts=%d accept=%d flag=%d reject=%d records=%d",
+        "agentic review done paper=%s batches=%d verdicts=%d accept=%d flag=%d reject=%d "
+        "uncovered=%d records=%d",
         paper.external_id,
-        len(verdicts),
+        len(batches),
+        verdict_count,
         accepted,
         flagged,
         rejected,
+        uncovered,
         len(records),
     )
-    return f"review: {len(verdicts)} verdicts ({flagged} flag, {rejected} reject)"
+    summary = f"review: {verdict_count} verdicts ({flagged} flag, {rejected} reject)"
+    if uncovered:
+        summary += f", {uncovered} record(s) flagged as not covered"
+    return summary
 
 
 def snapshot_records(records: list[dict]) -> list[dict]:
