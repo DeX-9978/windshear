@@ -215,17 +215,16 @@ def _merge_into_records(state, template: AlignmentTemplate, by_key: dict) -> Non
 
 def _update_dataset(state, template: AlignmentTemplate, by_key: dict) -> None:
     """Write alignment values onto the dataset rows written by this run."""
-    if not state.dataset_name or not state.dataset_rowids:
+    if not state.dataset_name or not state.dataset_row_keys:
         return
     from app.pipeline import dataset_store
 
     columns = template.output_columns()
     rows = []
-    for rowid, (external_id, index) in zip(state.dataset_rowids, state.dataset_row_keys):
+    for external_id, index in state.dataset_row_keys:
         result = by_key.get(_record_id(external_id, index), {})
         rows.append({column: result.get(column, "") for column in columns})
-    dataset_store.ensure_alignment_columns(state.dataset_name, columns)
-    dataset_store.update_alignment_results(state.dataset_name, state.dataset_rowids, columns, rows)
+    dataset_store.update_alignment_results(state.dataset_name, state.dataset_row_keys, columns, rows)
 
 
 def run_alignment_stage(state) -> AlignmentRunSummary:
