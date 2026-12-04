@@ -48,6 +48,13 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
 def _env_float(name: str, default: float) -> float:
     raw = os.environ.get(name)
     if raw is None or raw.strip() == "":
@@ -71,12 +78,21 @@ class Settings:
         self.search_results_per_round = _env_int("SEARCH_RESULTS_PER_ROUND", 10)
         self.search_pool_multiplier = _env_int("SEARCH_POOL_MULTIPLIER", 5)
         self.agent_max_steps_per_paper = _env_int("AGENT_MAX_STEPS_PER_PAPER", 15)
+        self.review_batch_size = _env_int("REVIEW_BATCH_SIZE", 10)
+        # Critique/repair rounds allowed per paper before the manager must review or finish.
+        self.agent_max_critique_rounds = _env_int("AGENT_MAX_CRITIQUE_ROUNDS", 2)
+        # Review passes allowed per paper (initial review + post-re-extract
+        # re-reviews). One extra pass is enough for one post-review rebuild.
+        self.agent_max_review_repair_count = _env_int(
+            "AGENT_MAX_REVIEW_REPAIR_COUNT", 2
+        )
+        self.glossary_enabled = _env_bool("GLOSSARY_ENABLED", True)
+        self.glossary_text_limit = _env_int("GLOSSARY_TEXT_LIMIT", 20000)
         self.extraction_text_limit = _env_int("EXTRACTION_TEXT_LIMIT", 35000)
         self.extraction_chunk_size = _env_int("EXTRACTION_CHUNK_SIZE", 15000)
         self.extraction_chunk_overlap = _env_int("EXTRACTION_CHUNK_OVERLAP", 1500)
         self.thinking_max_tokens_bonus = _env_int("THINKING_MAX_TOKENS_BONUS", 12000)
         self.upload_max_bytes = _env_int("UPLOAD_MAX_BYTES", 52428800)
-        self.db_path = os.environ.get("DB_PATH", "./extraction.db")
         self.log_dir = Path(os.environ.get("LOG_DIR", "./logs"))
         self.log_level = os.environ.get("LOG_LEVEL", "INFO")
         self.log_max_bytes = _env_int("LOG_MAX_BYTES", 10 * 1024 * 1024)
