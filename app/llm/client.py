@@ -12,7 +12,6 @@ import httpx
 from app.config import settings
 from app.llm import parsers
 from app.logging_setup import get_logger
-from app.pipeline import persistence
 
 USAGE_CAP = 500
 BODY_PREVIEW_CHARS = 2000
@@ -270,34 +269,6 @@ class LLMClient:
                     type(log_exc).__name__,
                     log_exc,
                 )
-            if log_prompts and run_id:
-                try:
-                    await asyncio.to_thread(
-                        persistence.write_llm_call,
-                        run_id=run_id,
-                        paper_external_id=paper_id,
-                        call_type=call_type,
-                        chunk_index=chunk_index,
-                        record_index=record_index,
-                        field_name=field_name,
-                        system_prompt=system_prompt,
-                        user_prompt=user_prompt,
-                        raw_response=content,
-                        duration_ms=duration_ms,
-                        error=error,
-                        http_status=http_status,
-                        attempt=attempt_used,
-                        model=payload["model"],
-                        response_body=response_body,
-                    )
-                except Exception as db_exc:
-                    log.error(
-                        "failed to persist llm_call row call_type=%s run=%s: %s: %s",
-                        call_type,
-                        run_id,
-                        type(db_exc).__name__,
-                        db_exc,
-                    )
         return content
 
     def _append_log(
