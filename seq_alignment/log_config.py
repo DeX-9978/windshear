@@ -114,14 +114,15 @@ def attach_run_file(log_dir: Path, run_id: str) -> tuple[logging.Handler, Path]:
 
 
 def attach_alignment_log(log_dir: Path) -> tuple[logging.Handler, Path]:
-    """Attach the cumulative ``logs/sequence_alignment/alignment.log`` file.
+    """Attach the cumulative ``alignment.log`` inside the mapper log dir.
 
+    With the default config that is ``logs/sequence_alignment/alignment.log``.
     One shared, human-readable file across all runs (unlike the per-run JSONL
     files), so alignment activity can be reviewed without knowing run ids.
     Idempotent: an existing handler for the same file is reused, so repeated
     runs never duplicate lines.
     """
-    target = log_dir / "sequence_alignment" / "alignment.log"
+    target = log_dir / "alignment.log"
     target.parent.mkdir(parents=True, exist_ok=True)
     root = logging.getLogger("seq_alignment")
     resolved = str(target.resolve())
