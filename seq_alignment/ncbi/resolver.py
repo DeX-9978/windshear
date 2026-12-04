@@ -54,6 +54,25 @@ def _protein_terms(protein: str) -> list[str]:
     return [protein]
 
 
+def _query_forms(variant: str, terms: list[str | None]) -> list[tuple[str | None, str]]:
+    """Query spellings for one strain variant, most precise first.
+
+    A quoted term is an NCBI phrase search, which only matches a *complete*
+    indexed value. Depositors routinely append the serotype to ``/strain``
+    (``A/chicken/Pakistan/UDL-01/2008(H9N2)``), and :func:`clean_strain` strips
+    that suffix, so the cleaned name is merely a prefix of the stored value and
+    the phrase search returns nothing. The unquoted form tokenises on ``/``,
+    ``-`` and parentheses and still matches.
+
+    Every quoted form is tried before any unquoted one: quoting cannot match an
+    unrelated isolate, so it stays the first choice and the looser spelling is
+    only a fallback.
+    """
+    quoted = [(term, f'"{variant}" {term}' if term else f'"{variant}"') for term in terms]
+    unquoted = [(term, f"{variant} {term}" if term else variant) for term in terms]
+    return quoted + unquoted
+
+
 class BackgroundResolver:
     """Look up the protein translation of a strain's CDS."""
 
@@ -231,14 +250,14 @@ class BackgroundResolver:
 
         Each search is first narrowed by the protein term and then run on the
         strain alone, since a protein term can make an otherwise exact strain
-        match return nothing.
+        match return nothing. Each of those is tried quoted before unquoted; see
+        :func:`_query_forms`.
         """
         terms: list[str | None] = [*_protein_terms(protein), None]
         collected: list[GenBankRecord] = []
         seen_accessions: set[str] = set()
 
-        for term in terms:
-            query = f'"{variant}" {term}' if term else f'"{variant}"'
+        for term, query in _query_forms(variant, terms):
             result.queries.append(query)
             try:
                 # A strain-only query returns every segment (and duplicates), so
@@ -333,8 +352,7 @@ class BackgroundResolver:
         expected_length: int | None = None,
     ) -> Candidate | None:
         for variant in variants:
-            for term in [*_protein_terms(protein), None]:
-                query = f'"{variant}" {term}' if term else f'"{variant}"'
+            for _term, query in _query_forms(variant, [*_protein_terms(protein), None]):
                 try:
                     ids = self.client.esearch("protein", query, retmax=5)
                 except NcbiError as exc:
