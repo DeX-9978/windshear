@@ -5,7 +5,8 @@ Replaces the hand-written while loop with a bounded StateGraph:
     START -> decide -> route_after_decide
         halt (cancelled / budget) or action == "finish" -> finalize -> END
         invalid / unparseable decision -> decide (streak + forced critique)
-        action == "review" (first time) -> review_repair -> decide
+        forced_review (post-review re-extract) -> review_repair -> decide
+        action == "review" (under the review cap) -> review_repair -> decide
         valid action -> tool_execute -> decide
 
 The graph state is a plain TypedDict (no parent-state coupling). Shared
@@ -26,7 +27,7 @@ from typing import Any, Awaitable, Callable
 from langgraph.graph import END, START, StateGraph
 from typing_extensions import TypedDict
 
-from app.agent import agent_tools, prompts
+from app.agent import agent_tools, derive, prompts
 from app.llm.client import LLMClient, messages_from
 from app.models import ExtractionContext, Paper, PaperStatus
 from app.pipeline import persistence
@@ -57,12 +58,26 @@ class AgenticGraphState(TypedDict, total=False):
     finish_reason: str | None
     tool_counts: dict[str, int]
     decision: dict | None  # {"action", "args", "reasoning"} | None
-    review_repair_used: bool
+    # Controlled review lifecycle: how many review passes have run, the cap, and
+    # whether a post-review re-extraction has armed a mandatory follow-up review.
+    review_repair_count: int
+    max_review_repair_count: int
+    forced_review: bool
+    extraction_generation: int
+    reviewed_generation: int | None
     pre_repair_snapshot: list[dict] | None
     repair_stalls: int
     records_deleted_last_repair: int
     accepted: list[dict]
     quarantined: list[dict]
+    # Convergence guard: critique rounds used, the cap, the issue keys the last repair
+    # closed, and whether the loop has been judged to be oscillating.
+    critique_rounds: int
+    max_critique_rounds: int
+    closed_issue_keys: list[tuple]
+    critique_capped: bool
+    # Loop guard: consecutive identical (action, result) pairs.
+    same_tool_streak: int
 
 
 @dataclass
@@ -76,6 +91,14 @@ class AgenticCtx:
     knowledge: str | None
     text: str
     fetch_sem: Any = None  # kept for call-site parity; unused
+    glossary: dict = None  # {abbrev: canonical}; empty when glossary was skipped
+    glossary_field_names: list = None  # fields whose values are resolved against the glossary
+
+    def __post_init__(self) -> None:
+        if self.glossary is None:
+            self.glossary = {}
+        if self.glossary_field_names is None:
+            self.glossary_field_names = []
 
 
 # --------------------------------------------------------------------------- helpers
@@ -106,6 +129,8 @@ def _record_view(record: dict) -> dict:
     }
     if record.get("_quarantine_reason"):
         view["quarantined"] = True
+        if record.get("_reviewer_note"):
+            view["reviewer_note"] = record["_reviewer_note"]
     return view
 
 
@@ -175,14 +200,37 @@ def _drop_unsupported_deletes(issues: list[dict], text: str) -> tuple[list[dict]
     return kept, dropped
 
 
+def _critique_capped(state: AgenticGraphState) -> bool:
+    """True once critique has had its rounds, or has started re-raising closed issues.
+
+    The old circuit breaker only fired when a repair resolved nothing. Here every repair
+    resolves nearly everything and the next critique raises a fresh batch, so the loop
+    ran until the step budget ended it and destroyed records on the way.
+    """
+    if state.get("critique_capped"):
+        return True
+    cap = state.get("max_critique_rounds")
+    return bool(cap) and state.get("critique_rounds", 0) >= cap
+
+
 def _legal_actions(state: AgenticGraphState) -> list[str]:
+    capped = _critique_capped(state)
     if state.get("forced_critique"):
-        return ["critique", "finish"]
+        return ["finish"] if capped else ["critique", "finish"]
     actions = ["lookup", "critique", "repair", "review", "finish"]
+    if capped:
+        actions.remove("critique")
+        if not state.get("issues"):
+            actions.remove("repair")  # nothing left to apply
     if not state.get("records") or state.get("records_deleted_last_repair"):
         actions.insert(0, "extract")
-    if state.get("review_repair_used"):
+    if state.get("review_repair_count", 0) >= state.get("max_review_repair_count", 2):
         actions.remove("review")
+    # Loop guard: if the same action returned the same result 2+ times in a row, remove it.
+    if state.get("same_tool_streak", 0) >= 2:
+        last = state.get("last_action", "")
+        if last in actions:
+            actions.remove(last)
     return actions
 
 
@@ -235,6 +283,13 @@ def _view(state: AgenticGraphState, context: ExtractionContext, max_steps: int) 
         "action_counts": dict(tool_counts),
         "forced_critique": state.get("forced_critique", False),
         "records_deleted_last_repair": state.get("records_deleted_last_repair", 0),
+        "critique_rounds": state.get("critique_rounds", 0),
+        "critique_capped": _critique_capped(state),
+        "extraction_generation": state.get("extraction_generation", 1),
+        "review_repair_count": state.get("review_repair_count", 0),
+        "max_review_repair_count": state.get("max_review_repair_count", 2),
+        "forced_review": state.get("forced_review", False),
+        "glossary_terms": len(_AGENTIC_CTX_HOLDER.get("ctx") and _AGENTIC_CTX_HOLDER["ctx"].glossary or {}),
     }
 
 
@@ -265,7 +320,7 @@ def _quote_check_records(records: list[dict], text: str) -> None:
 
 def _run_auto_checks(state: AgenticGraphState, context: ExtractionContext) -> None:
     """Post-tool hygiene: drop deleted/empty records, dedupe, re-stamp ids."""
-    from app.agent.agent_tools import _identity_key
+    from app.agent.agent_tools import _identity_key, merge_partial_identities
 
     records = state.get("records") or []
     kept = [r for r in records if not r.get("_deleted")]
@@ -296,6 +351,8 @@ def _run_auto_checks(state: AgenticGraphState, context: ExtractionContext) -> No
         if key is not None:
             seen[key] = record
         unique.append(record)
+    unique = merge_partial_identities(unique, context.identity_field_names())
+    derive.apply_post_processors(unique, context, overwrite=False)
     if len(unique) != len(kept):
         log.info(
             "agentic auto-dedupe %d -> %d records", len(kept), len(unique)
@@ -307,6 +364,7 @@ def _run_auto_checks(state: AgenticGraphState, context: ExtractionContext) -> No
 def _finalize(state: AgenticGraphState) -> tuple[list[dict], list[dict]]:
     """Split records into accepted / quarantined with reasons."""
     records = state.get("records") or []
+    generation = state.get("extraction_generation", 1)
     accepted: list[dict] = []
     quarantined: list[dict] = []
     for record in records:
@@ -317,6 +375,15 @@ def _finalize(state: AgenticGraphState) -> tuple[list[dict], list[dict]]:
             reasons.append(f"reviewer flagged: {note}")
         elif verdict == "reject":
             reasons.append(f"reviewer rejected: {note}")
+        # Finalization invariant: only verdicts from the record's current
+        # extraction generation count as reviewed. Stale verdicts (or none)
+        # leave the record explicitly unreviewed rather than silently passing.
+        if record.get("_reviewed_generation") != generation:
+            record["_review_status"] = "pending"
+            reasons.append(
+                "unreviewed: no reviewer verdict from current extraction"
+                f" generation {generation}"
+            )
         if record.get("error"):
             reasons.append(str(record["error"]))
         if record.get("_quote_check"):
@@ -451,9 +518,19 @@ def route_after_decide(state: AgenticGraphState) -> str:
     if decision is None:
         return "decide"
     action = decision["action"]
+    # Forced review: a post-review re-extraction armed a mandatory review pass.
+    # Routing (not the decide prompt) enforces the gate so the model cannot
+    # bypass review by choosing finish or another action. If the review cap is
+    # already reached, fall through and let finalization mark records unreviewed.
+    if state.get("forced_review") and state.get(
+        "review_repair_count", 0
+    ) < state.get("max_review_repair_count", 2):
+        return "review_repair"
     if action == "finish":
         return "finalize"
-    if action == "review" and not state.get("review_repair_used"):
+    if action == "review" and state.get(
+        "review_repair_count", 0
+    ) < state.get("max_review_repair_count", 2):
         return "review_repair"
     if action not in _legal_actions(state):
         return "decide"
@@ -471,6 +548,7 @@ async def _tool_execute(state: AgenticGraphState) -> AgenticGraphState:
     changed = False
     summary = ""
     deleted = 0
+    resolved: set = set()
     try:
         if action == "extract":
             new_records, summary = await agent_tools.agentic_extract(
@@ -480,10 +558,29 @@ async def _tool_execute(state: AgenticGraphState) -> AgenticGraphState:
                 ctx.context,
                 ctx.knowledge,
                 ctx.text,
+                glossary=ctx.glossary,
+                glossary_field_names=ctx.glossary_field_names,
             )
             _assign_record_ids(new_records)
             records = new_records
             changed = True
+            # A re-extract after a review pass replaces the reviewed record set:
+            # bump the generation, arm a mandatory follow-up review, and clear
+            # per-generation issue bookkeeping (the global critique budget is
+            # deliberately NOT reset).
+            if state.get("review_repair_count", 0) > 0:
+                state["extraction_generation"] = (
+                    state.get("extraction_generation", 1) + 1
+                )
+                state["forced_review"] = True
+                state["reviewed_generation"] = None
+                state["closed_issue_keys"] = []
+                log.info(
+                    "agentic extract paper=%s post-review re-extract:"
+                    " generation=%d forced_review armed",
+                    ctx.paper.external_id,
+                    state["extraction_generation"],
+                )
         elif action == "critique":
             new_issues, summary = await agent_tools.agentic_critique(
                 ctx.client,
@@ -495,6 +592,26 @@ async def _tool_execute(state: AgenticGraphState) -> AgenticGraphState:
                 records,
             )
             issues = _dedupe_issues(new_issues)
+            # Issue keys are generation-aware: a fresh extraction generation
+            # reuses record ids (r1, r2, ...), so a closed key from an earlier
+            # generation must not suppress critique of the new records.
+            gen = state.get("extraction_generation", 1)
+            reraised = [
+                _issue_key(i)
+                for i in issues
+                if (gen,) + _issue_key(i)
+                in set(state.get("closed_issue_keys") or [])
+            ]
+            if reraised:
+                log.warning(
+                    "agentic critique re-raised %d/%d issue(s) the last repair closed: %s",
+                    len(reraised),
+                    len(issues),
+                    reraised[:6],
+                )
+                if len(reraised) >= max(2, len(issues) // 2):
+                    state["critique_capped"] = True
+                    summary = f"{summary}; critique is re-raising closed issues, no more critique rounds"
             issues, dropped_deletes = _drop_unsupported_deletes(issues, ctx.text)
             if dropped_deletes:
                 summary = (
@@ -580,6 +697,18 @@ async def _tool_execute(state: AgenticGraphState) -> AgenticGraphState:
         _run_auto_checks(state, ctx.context)
         records = state["records"]
 
+    if action == "extract" and ctx.glossary and ctx.glossary_field_names:
+        from app.agent.glossary import agentic_resolve_glossary
+        try:
+            n = await agentic_resolve_glossary(
+                ctx.client, ctx.run_state, ctx.paper, ctx.context,
+                records, ctx.glossary, ctx.glossary_field_names,
+            )
+            if n:
+                summary = f"{summary}; glossary resolved {n} value(s)"
+        except Exception as exc:  # noqa: BLE001
+            log.warning("glossary resolve failed paper=%s: %s", ctx.paper.external_id, exc)
+
     tool_counts = dict(state.get("tool_counts") or {})
     tool_counts[action] = tool_counts.get(action, 0) + 1
     duration_ms = int((time.perf_counter() - started) * 1000)
@@ -604,12 +733,41 @@ async def _tool_execute(state: AgenticGraphState) -> AgenticGraphState:
     }
     if action == "critique":
         update["forced_critique"] = False
+        update["critique_rounds"] = state.get("critique_rounds", 0) + 1
+        if state.get("critique_capped"):
+            update["critique_capped"] = True
     if action == "repair":
+        # Store closed keys generation-prefixed so critique's re-raise check
+        # (which compares (gen, record_id, field, op)) matches them.
+        gen = state.get("extraction_generation", 1)
+        update["closed_issue_keys"] = (
+            [(gen,) + key for key in resolved] if resolved else []
+        )
         update["records_deleted_last_repair"] = deleted
     if action == "extract":
         update["records_deleted_last_repair"] = 0
+        update["extraction_generation"] = state.get("extraction_generation", 1)
+        update["forced_review"] = state.get("forced_review", False)
+        update["reviewed_generation"] = state.get("reviewed_generation")
+        # The post-review bump clears closed_issue_keys by mutating state;
+        # LangGraph merges only this update dict, so propagate it explicitly.
+        update["closed_issue_keys"] = state.get("closed_issue_keys") or []
     if action == "review":
         update["pre_repair_snapshot"] = agent_tools.snapshot_records(records)
+
+    # Loop guard: track consecutive identical (action, result) pairs.
+    if action == state.get("last_action") and summary == state.get("last_result_summary"):
+        new_streak = state.get("same_tool_streak", 0) + 1
+        if new_streak >= 2:
+            log.warning(
+                "agentic loop-guard: action=%s returned the same result %d times in a row;"
+                " will be removed from legal actions",
+                action,
+                new_streak + 1,
+            )
+    else:
+        new_streak = 0
+    update["same_tool_streak"] = new_streak
 
     await _log_step(
         ctx,
@@ -625,11 +783,38 @@ async def _tool_execute(state: AgenticGraphState) -> AgenticGraphState:
 
 
 async def _review_repair(state: AgenticGraphState) -> AgenticGraphState:
-    """One-shot review->repair->re-review round with revert on no improvement."""
+    """One-shot review->repair->re-review round with revert on no improvement.
+
+    The reviewer runs first. The repair issues are built from the verdicts it stamps,
+    so a paper with no earlier verdicts still gets reviewed (previously the issue list
+    was empty on a fresh paper, which skipped the only call that creates verdicts).
+    """
     ctx: AgenticCtx = _AGENTIC_CTX_HOLDER["ctx"]
     records = state.get("records") or []
-    snapshot = state.get("pre_repair_snapshot")
     started = time.perf_counter()
+
+    first_review = "no records to review"
+    try:
+        first_review = await agent_tools.agentic_review(
+            ctx.client,
+            ctx.run_state,
+            ctx.paper,
+            ctx.context,
+            ctx.knowledge,
+            ctx.text,
+            records,
+        )
+    except Exception as exc:  # noqa: BLE001 - fail soft
+        first_review = f"review failed: {type(exc).__name__}: {exc}"
+        log.warning("review_repair initial review failed: %s", exc)
+    # Stamp the generation whose records were just reviewed BEFORE the snapshot:
+    # every exit path below (improved / revert / no-issues) then carries stamps,
+    # because the snapshot preserves them on revert.
+    generation = state.get("extraction_generation", 1)
+    for record in records:
+        record["_reviewed_generation"] = generation
+    # Snapshot after the first review so a revert keeps its verdicts but drops repairs.
+    snapshot = agent_tools.snapshot_records(records)
 
     before = {
         r.get("record_id"): {
@@ -643,6 +828,8 @@ async def _review_repair(state: AgenticGraphState) -> AgenticGraphState:
     for record in records:
         verdict = record.get("_reviewer_verdict")
         note = record.get("_reviewer_note") or ""
+        if agent_tools.is_review_gap(note):
+            continue  # the reviewer failed to cover this record; nothing to repair
         if verdict == "reject":
             issues.append(
                 {
@@ -668,7 +855,7 @@ async def _review_repair(state: AgenticGraphState) -> AgenticGraphState:
                 }
             )
 
-    summary = "review_repair: no flagged/rejected records to repair"
+    summary = f"review_repair: {first_review}; no flagged/rejected records to repair"
     if issues:
         try:
             resolved, repair_summary = await agent_tools.agentic_repair(
@@ -682,7 +869,7 @@ async def _review_repair(state: AgenticGraphState) -> AgenticGraphState:
                 issues,
             )
             _assign_record_ids(records)
-            summary = f"review_repair: {repair_summary}"
+            summary = f"review_repair: {first_review}; {repair_summary}"
         except Exception as exc:  # noqa: BLE001 - fail soft
             summary = f"review_repair failed: {type(exc).__name__}: {exc}"
             log.warning("review_repair failed: %s", exc)
@@ -729,19 +916,36 @@ async def _review_repair(state: AgenticGraphState) -> AgenticGraphState:
     )
 
     update: AgenticGraphState = {
-        "review_repair_used": True,
+        "review_repair_count": state.get("review_repair_count", 0) + 1,
+        "forced_review": False,
+        "reviewed_generation": state.get("extraction_generation", 1),
         "last_action": "review_repair",
         "last_result_summary": summary,
     }
     if improved:
+        # Count deletions the internal repair made — this is the rebuild hint
+        # for _legal_actions. Previously only the standalone repair branch
+        # updated records_deleted_last_repair, so a review-driven deletion
+        # made extract legal without the state reflecting why.
+        update["records_deleted_last_repair"] = sum(
+            1
+            for r in state.get("records") or []
+            if r.get("_deleted") and not _record_is_empty(r)
+        )
         _run_auto_checks(state, ctx.context)
         update["records"] = state["records"]
         update["issues"] = state.get("issues") or []
-    elif snapshot is not None:
+    elif issues:
+        # Revert: the snapshot was taken after the first review, so the restored
+        # records keep their verdicts and _reviewed_generation stamps.
         restored = agent_tools.snapshot_records(snapshot)
         _assign_record_ids(restored)
         update["records"] = restored
+        update["records_deleted_last_repair"] = 0
         log.info("review_repair reverted to pre-repair snapshot")
+    else:
+        # No issues: nothing was repaired or deleted.
+        update["records_deleted_last_repair"] = 0
 
     await _log_step(
         ctx,
@@ -766,22 +970,31 @@ async def _finalize_node(state: AgenticGraphState) -> AgenticGraphState:
         finish_reason = (
             f"step budget exhausted ({ctx.run_state.settings.agent_max_steps_per_paper} steps)"
         )
+        if state.get("forced_review"):
+            # Do not force another review past the budget; instead make the
+            # incomplete state explicit so unreviewed records are not
+            # presented as successfully reviewed.
+            finish_reason += "; unreviewed_records: forced review not completed"
     else:
         finish_reason = None
-    quarantine_reasons: dict[str, int] = {}
-    for record in quarantined:
-        reason = str(record.get("_quarantine_reason", "unknown"))[:80]
-        quarantine_reasons[reason] = quarantine_reasons.get(reason, 0) + 1
     log.info(
-        "agentic finalize paper=%s accepted=%d quarantined=%d halt=%s finish_reason=%s quarantine_reasons=%s tool_counts=%s",
+        "agentic finalize paper=%s accepted=%d quarantined=%d halt=%s finish_reason=%s tool_counts=%s",
         ctx.paper.external_id,
         len(accepted),
         len(quarantined),
         halt,
         finish_reason or "-",
-        json.dumps(quarantine_reasons, ensure_ascii=False) if quarantine_reasons else "{}",
         json.dumps(state.get("tool_counts") or {}, sort_keys=True),
     )
+    for record in quarantined:
+        log.info(
+            "agentic finalize (quarantined) paper=%s record_id=%s mutation=%s reviewer_note=%s reason=%s",
+            ctx.paper.external_id,
+            record.get("record_id"),
+            record.get("mutation") or "-",
+            record.get("_reviewer_note") or "-",
+            str(record.get("_quarantine_reason", "unknown")),
+        )
     return {
         "accepted": accepted,
         "quarantined": quarantined,
@@ -890,6 +1103,22 @@ async def run_paper_agent(
     if not text.strip():
         return (PaperStatus.FAILED.value, [], "no_full_text", state.job_step_count + 0)
 
+    from app.agent.glossary import agentic_glossary, get_glossary_field_names
+
+    glossary_field_names = get_glossary_field_names(context, state.domain)
+    glossary: dict = {}
+    if settings.glossary_enabled and glossary_field_names:
+        glossary = await agentic_glossary(
+            state.client, state, paper, context, text, glossary_field_names
+        )
+        if glossary:
+            log.info(
+                "glossary paper=%s terms=%d fields=%s",
+                paper.external_id,
+                len(glossary),
+                glossary_field_names,
+            )
+
     started = time.perf_counter()
     graph = _build_graph()
     initial: AgenticGraphState = {
@@ -904,10 +1133,19 @@ async def run_paper_agent(
         "finish_reason": None,
         "tool_counts": {},
         "decision": None,
-        "review_repair_used": False,
+        "review_repair_count": 0,
+        "max_review_repair_count": settings.agent_max_review_repair_count,
+        "forced_review": False,
+        "extraction_generation": 1,
+        "reviewed_generation": None,
         "pre_repair_snapshot": None,
         "repair_stalls": 0,
         "records_deleted_last_repair": 0,
+        "critique_rounds": 0,
+        "max_critique_rounds": settings.agent_max_critique_rounds,
+        "closed_issue_keys": [],
+        "critique_capped": False,
+        "same_tool_streak": 0,
     }
     ctx = AgenticCtx(
         client=state.client,
@@ -917,6 +1155,8 @@ async def run_paper_agent(
         knowledge=state.domain_knowledge,
         text=text,
         fetch_sem=fetch_sem,
+        glossary=glossary,
+        glossary_field_names=glossary_field_names,
     )
     graph._agentic_ctx["ctx"] = ctx  # type: ignore[attr-defined]
     _AGENTIC_CTX_HOLDER["ctx"] = ctx
