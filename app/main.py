@@ -10,8 +10,8 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api import datasets, health, runs
 from app.config import settings
-from app.db import init_db, retention_sweep
 from app.logging_setup import configure_logging, get_logger
+from app.pipeline import filestore
 
 log = get_logger("main")
 
@@ -20,16 +20,15 @@ log = get_logger("main")
 async def lifespan(app: FastAPI):
     configure_logging()
     log.info(
-        "windshear starting: db=%s log_dir=%s llm_url=%s model=%r",
-        settings.db_path,
+        "windshear starting: output_root=%s log_dir=%s llm_url=%s model=%r",
+        filestore.output_root(),
         settings.log_dir,
         settings.llm_url,
         settings.llm_model,
     )
     if not settings.llm_configured:
         log.error("LLM_MODEL is not set; extraction runs will fail")
-    await asyncio.to_thread(init_db)
-    await asyncio.to_thread(retention_sweep)
+    await asyncio.to_thread(filestore.sweep_old_runs, settings.event_retention_days)
     log.info("startup complete")
     yield
     from app.fetcher import aclose as close_fetcher
