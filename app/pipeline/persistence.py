@@ -19,6 +19,10 @@ import json
 from app.models import PaperResult, json_default
 from app.pipeline import filestore
 
+# Rendered in place of null/blank extraction-field values at the output
+# boundary (get_run / get_run_tsv / dataset records). Internal state keeps null.
+NOT_DEFINED_SENTINEL = "not defined"
+
 _PAPERS_HEADER = [
     "external_id",
     "title",
@@ -32,6 +36,9 @@ _PAPERS_HEADER = [
     "records",
     "triage_reason",
     "error",
+    "records_accepted",
+    "records_flagged",
+    "records_rejected",
 ]
 
 _RUN_FIELDS = [
@@ -45,12 +52,29 @@ _RUN_FIELDS = [
     "domain",
     "total_papers",
     "total_records",
+    "total_records_accepted",
+    "total_records_flagged",
+    "total_records_rejected",
     "total_failed",
     "error",
     "created_at",
     "completed_at",
     "duration_ms",
 ]
+
+
+def _verdict_counts(records: list | None) -> tuple[int, int, int]:
+    """Return (accepted, flagged, rejected) counts from a list of extracted records."""
+    accepted = flagged = rejected = 0
+    for r in records or []:
+        v = r.get("_reviewer_verdict")
+        if v == "accept":
+            accepted += 1
+        elif v == "flag":
+            flagged += 1
+        elif v == "reject":
+            rejected += 1
+    return accepted, flagged, rejected
 
 
 def create_run_row(
@@ -84,6 +108,9 @@ def update_run_row(run_id: str, **fields) -> None:
         "domain",
         "total_papers",
         "total_records",
+        "total_records_accepted",
+        "total_records_flagged",
+        "total_records_rejected",
         "total_failed",
         "error",
         "completed_at",
@@ -100,6 +127,7 @@ def update_run_row(run_id: str, **fields) -> None:
 
 
 def write_paper_row(run_id: str, paper: PaperResult) -> None:
+    accepted, flagged, rejected = _verdict_counts(paper.records)
     filestore.append_tsv_row(
         filestore.run_dir(run_id) / "papers.tsv",
         _PAPERS_HEADER,
@@ -118,6 +146,9 @@ def write_paper_row(run_id: str, paper: PaperResult) -> None:
             else None,
             paper.triage_reason,
             paper.error,
+            accepted,
+            flagged,
+            rejected,
         ],
     )
 
@@ -241,8 +272,39 @@ def get_paper_rows(run_id: str) -> list[dict]:
         cells += [""] * (len(_PAPERS_HEADER) - len(cells))
         row = dict(zip(_PAPERS_HEADER, cells))
         row["year"] = int(row["year"]) if row["year"] else None
+        for col in ("records_accepted", "records_flagged", "records_rejected"):
+            row[col] = int(row[col]) if row.get(col) else 0
         rows.append(row)
     return rows
+
+
+def get_clean_records(run_id: str, field_names: list[str]) -> list[dict]:
+    """Return all records from accepted papers (quarantined included) with
+    metadata, named fields, and review info (record_id, quarantine_reason,
+    reviewer_verdict, reviewer_note) so callers can decide how to process them."""
+    rows = get_paper_rows(run_id)
+    result = []
+    for row in rows:
+        if row.get("status") != "accepted":
+            continue
+        raw = row.get("records")
+        records = json.loads(raw) if raw else []
+        for record in records:
+            flat: dict = {
+                "external_id": row.get("external_id"),
+                "title": row.get("title"),
+                "year": str(row["year"]) if row.get("year") is not None else None,
+                "doi": row.get("doi"),
+                "record_id": record.get("record_id"),
+                "quarantine_reason": record.get("_quarantine_reason"),
+                "reviewer_verdict": record.get("_reviewer_verdict"),
+                "reviewer_note": record.get("_reviewer_note"),
+            }
+            for name in field_names:
+                value = record.get(name)
+                flat[name] = value if value not in (None, "") else NOT_DEFINED_SENTINEL
+            result.append(flat)
+    return result
 
 
 def get_event_rows(run_id: str, since: int = 0) -> list[dict]:

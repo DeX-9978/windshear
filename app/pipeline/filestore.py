@@ -140,6 +140,19 @@ def append_tsv_row(path: Path, header: Iterable[str], row: Iterable[Any]) -> Non
         fh.write("\t".join(escape_tsv(v) for v in row) + "\n")
 
 
+def append_tsv_rows(
+    path: Path, header: Iterable[str], rows: Iterable[Iterable[Any]]
+) -> None:
+    """Write all rows in a single open/close to avoid Windows file-lock races."""
+    _ensure_dir(path.parent)
+    exists = path.is_file()
+    with path.open("a", encoding="utf-8", newline="") as fh:
+        if not exists:
+            fh.write("\t".join(escape_tsv(c) for c in header) + "\n")
+        for row in rows:
+            fh.write("\t".join(escape_tsv(v) for v in row) + "\n")
+
+
 def read_tsv(path: Path) -> tuple[list[str], list[list[str]]]:
     """Returns (header, rows) with escape sequences decoded."""
     if not path.is_file():

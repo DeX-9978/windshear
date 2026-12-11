@@ -69,11 +69,16 @@ async def execute_run(state: RunState) -> None:
         context: ExtractionContext = state.context
         # Domain extraction rules ride on the context as a private attribute so
         # every prompt builder can inject them without changing signatures.
-        context._domain_extraction_rules = state.domain_extraction_rules
-        await _resolve_identity(state, context)
         from app.agent import derive
 
         context._domain_post_processors = derive.resolve_post_processors(context, state.domain)
+        # Rules are filtered against the resolved processors so a rule whose
+        # consumer was skipped (e.g. effect_direction without residue fields)
+        # never reaches the extraction or review prompts.
+        context._domain_extraction_rules = derive.filter_extraction_rules(
+            state.domain_extraction_rules, context._domain_post_processors
+        )
+        await _resolve_identity(state, context)
         fetch_sem = asyncio.Semaphore(state.settings.fetch_concurrency)
         log.info("processing %d paper(s)", len(state.papers))
         for paper in state.papers:
@@ -124,7 +129,6 @@ async def execute_run(state: RunState) -> None:
             raise _Cancelled()
 
         await _write_dataset(state)
-        await _run_alignment(state)
 
         state.result.completed_at = now_iso()
         state.result.duration_ms = int((time.monotonic() - started) * 1000)
@@ -141,12 +145,25 @@ async def execute_run(state: RunState) -> None:
         state.result.llm_tokens = usage.get("tokens", 0)
         state.result.llm_duration_ms = usage.get("duration_ms", 0)
         failed_calls = usage.get("failed_calls", 0)
+        total_accepted = total_flagged = total_rejected = 0
+        for p in state.result.papers:
+            for r in p.records or []:
+                v = r.get("_reviewer_verdict")
+                if v == "accept":
+                    total_accepted += 1
+                elif v == "flag":
+                    total_flagged += 1
+                elif v == "reject":
+                    total_rejected += 1
         await asyncio.to_thread(
             persistence.update_run_row,
             run_id,
             status=state.result.status.value,
             total_papers=state.result.total_papers,
             total_records=state.result.total_records,
+            total_records_accepted=total_accepted,
+            total_records_flagged=total_flagged,
+            total_records_rejected=total_rejected,
             total_failed=state.result.total_failed,
             error=state.result.error,
             completed_at=state.result.completed_at,
@@ -338,7 +355,7 @@ def _terminal_status(papers: list[PaperResult]) -> tuple[RunStatus, str | None]:
 
 async def _prepare_query_papers(state: RunState) -> None:
     settings = state.settings
-    n = settings.search_results_per_round
+    n = state.max_papers or settings.search_results_per_round
 
     state.result.status = RunStatus.RANKING
     await asyncio.to_thread(
@@ -397,8 +414,9 @@ async def _prepare_query_papers(state: RunState) -> None:
             f"PubMed returned no results for query {state.query!r}"
         )
 
-    target = n + 2
-    selected = await rank_papers(state.client, state, pool, target)
+    # Rank the full pool so the batch fetch loop can greedily pick exactly n
+    # papers with full text, using the ranker's ordering as the priority queue.
+    selected = await rank_papers(state.client, state, pool, len(pool))
     log.info(
         "ranking selected %d paper(s): %s",
         len(selected),
@@ -409,6 +427,38 @@ async def _prepare_query_papers(state: RunState) -> None:
             f"no relevant papers found for query {state.query!r} "
             f"(ranker rejected all {len(pool)} candidate(s))"
         )
+
+    if state.dataset_name:
+        from app.pipeline import dataset_store
+        existing_ids = await asyncio.to_thread(
+            dataset_store.get_existing_external_ids, state.dataset_name
+        )
+        if existing_ids:
+            before = len(selected)
+            selected = [p for p in selected if p.external_id not in existing_ids]
+            skipped = before - len(selected)
+            if skipped:
+                log.info(
+                    "dedup: skipping %d paper(s) already in dataset %s",
+                    skipped, state.dataset_name,
+                )
+                await state.emitter.emit(
+                    "rank", "dedup",
+                    f"skipped {skipped} paper(s) already in dataset {state.dataset_name!r}",
+                    context={"skipped": skipped, "existing": skipped},
+                )
+        if not selected:
+            log.info(
+                "all ranked papers already in dataset %s; run complete with 0 new records",
+                state.dataset_name,
+            )
+            await state.emitter.emit(
+                "rank", "dedup",
+                f"all selected papers already in dataset {state.dataset_name!r}; nothing new to extract",
+            )
+            state.papers = []
+            return
+
     await state.emitter.emit(
         "rank",
         "selected",
@@ -463,16 +513,29 @@ async def _prepare_query_papers(state: RunState) -> None:
             )
         return paper
 
-    fetched = await asyncio.gather(*(fetch_one(p) for p in selected))
+    # Fetch ranked candidates in batches of fetch_concurrency, in rank order,
+    # stopping as soon as n papers have full text. This guarantees exactly n
+    # extracted papers even when some fetches fail, without fetching more than
+    # necessary.
+    with_text: list[Paper] = []
+    without: list[Paper] = []
+    batch_size = settings.fetch_concurrency
+    for batch_start in range(0, len(selected), batch_size):
+        if len(with_text) >= n:
+            break
+        batch = selected[batch_start : batch_start + batch_size]
+        results = await asyncio.gather(*(fetch_one(p) for p in batch))
+        for paper in results:
+            if paper.full_text:
+                if len(with_text) < n:
+                    with_text.append(paper)
+                else:
+                    # We already hit n mid-batch; treat the extra as trimmed.
+                    paper.ingest_error = "trimmed: fetch buffer exceeded target N"
+                    without.append(paper)
+            else:
+                without.append(paper)
 
-    with_text = [p for p in fetched if p.full_text]
-    without = [p for p in fetched if not p.full_text]
-    if len(with_text) > n:
-        overflow = with_text[n:]
-        for paper in overflow:
-            paper.ingest_error = "trimmed: fetch buffer exceeded target N"
-        with_text = with_text[:n]
-        log.info("trimmed %d fetched paper(s) beyond target N=%d", len(overflow), n)
     if len(with_text) < n and without:
         log.warning(
             "only %d of %d target paper(s) have full text; %d fetch(es) failed",
@@ -482,8 +545,9 @@ async def _prepare_query_papers(state: RunState) -> None:
         )
         await state.emitter.emit(
             "fetch",
-            "backfill",
-            f"{len(with_text)} fetched; {len(without)} failed fetches could not be backfilled",
+            "shortfall",
+            f"{len(with_text)} of {n} target paper(s) fetched; "
+            f"{len(without)} failed and ranked buffer exhausted",
             severity="warn",
         )
 
@@ -500,7 +564,7 @@ async def _prepare_query_papers(state: RunState) -> None:
 
     if not with_text:
         raise AllFetchesFailed(
-            f"all {len(fetched)} selected paper(s) failed to fetch full text: "
+            f"all {len(without)} selected paper(s) failed to fetch full text: "
             + ", ".join(
                 f"{p.external_id} ({p.ingest_error})" for p in without[:5]
             )
@@ -536,6 +600,8 @@ async def _write_dataset(state: RunState) -> None:
         return
 
     field_names = [f["name"] for f in dataset["fields"]]
+    from app.pipeline.persistence import NOT_DEFINED_SENTINEL
+
     rows: list[dict] = []
     for paper in state.result.papers:
         if paper.status != PaperStatus.ACCEPTED:
@@ -543,7 +609,10 @@ async def _write_dataset(state: RunState) -> None:
         for index, record in enumerate(paper.records or []):
             if record.get("_quarantine_reason"):
                 continue
-            row = {name: record.get(name) for name in field_names}
+            row = {}
+            for name in field_names:
+                value = record.get(name)
+                row[name] = value if value not in (None, "") else NOT_DEFINED_SENTINEL
             row["external_id"] = paper.external_id
             row["title"] = paper.title
             row["year"] = paper.year
@@ -559,9 +628,6 @@ async def _write_dataset(state: RunState) -> None:
     rowids = await asyncio.to_thread(
         dataset_store.write_records, state.dataset_name, field_names, rows
     )
-    state.dataset_row_keys = [
-        (row["external_id"], row["record_index"]) for row in rows
-    ]
     written = len(rowids)
     log.info("wrote %d row(s) to dataset %s", written, state.dataset_name)
     await state.emitter.emit(
@@ -569,13 +635,3 @@ async def _write_dataset(state: RunState) -> None:
     )
 
 
-async def _run_alignment(state: RunState) -> None:
-    """Optional post-extraction alignment stage; fail-soft by design."""
-    from app.pipeline import alignment_stage
-
-    template, _ = alignment_stage._resolve_template(state)
-    if template is None:
-        return
-    state.alignment_template = template
-    summary = await asyncio.to_thread(alignment_stage.run_alignment_stage, state)
-    state.result.alignment = summary
