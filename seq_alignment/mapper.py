@@ -39,6 +39,7 @@ from .models import (
 )
 from .ncbi import BackgroundResolver, NcbiClient
 from .numbering import (
+    NumberingHypothesis,
     Observation,
     generate_hypotheses,
     infer_numbering,
@@ -468,6 +469,9 @@ class MutationMapper:
                     hypotheses,
                     lambda position, ref_aa: self.references.panel_has_residue(
                         protein, subtype, position, ref_aa
+                    ),
+                    lambda position, ref_aa: self._panel_probe_reason(
+                        protein, subtype, position, ref_aa, hypotheses
                     ),
                 )
                 panel.strain = strain
@@ -954,11 +958,36 @@ class MutationMapper:
             base.error = miss_error or context.failure_reason or (
                 panel.evidence if panel else "no subtype-panel offset resolved"
             )
-            reason = (
-                f"subtype-panel fallback not attempted: {panel.evidence}"
-                if panel
-                else "subtype-panel fallback not attempted: no panel offset resolved"
-            )
+            if panel is None:
+                reason = (
+                    "subtype-panel fallback not attempted: the strain has no "
+                    "subtype-panel offset (no panel vote was run for it)"
+                )
+            else:
+                # Name only this record's own mutation and its own probe
+                # reasons: the panel vote aggregates the whole strain group,
+                # so panel.evidence would drag in other records' entries.
+                own_reasons = panel.record_reasons.get(record.record_id, [])
+                own_offsets = panel.record_offsets.get(record.record_id, [])
+                if own_offsets:
+                    # This record's own mutation matched the panel, so the
+                    # fallback was skipped by the group vote, not by its probe.
+                    offsets_text = ", ".join(f"{o:+d}" for o in own_offsets)
+                    reason = (
+                        f"subtype-panel fallback not attempted: the subtype-panel "
+                        f"offset could not be resolved for this strain group; "
+                        f"{mutation.original} itself matches the subtype panel at "
+                        f"offset(s) {offsets_text}"
+                    )
+                else:
+                    reason = (
+                        f"subtype-panel fallback not attempted: {mutation.original} "
+                        f"matches no subtype-panel sequence at any tested offset"
+                    )
+                    if own_reasons:
+                        reason += "; " + "; ".join(own_reasons)
+                    else:
+                        reason += f"; {panel.evidence}"
             if reason not in base.warnings:
                 base.warnings.append(reason)
             log.warning(
@@ -1100,4 +1129,89 @@ class MutationMapper:
         return (
             f"fallback: no subtype-panel sequence has {mutation.ref_aa} at position "
             f"{panel_position} (paper {mutation.position} {offset:+d})"
+        )
+
+    # ------------------------------------------------------------------
+    def _panel_probe_reason(
+        self,
+        protein: str,
+        subtype: str,
+        position: int,
+        ref_aa: str,
+        hypotheses: list[NumberingHypothesis],
+    ) -> str | None:
+        """Explain why no panel offset reproduces one mutation's residue.
+
+        ``position`` is the paper position and ``ref_aa`` the residue the paper
+        reports; the panel is searched at ``position + offset`` for every
+        hypothesis. Returns ``None`` when the probe actually matched (the
+        mutation is explained by at least one offset).
+        """
+        tested: list[str] = []
+        for hypothesis in hypotheses:
+            panel_position = position + hypothesis.offset
+            if panel_position < 1:
+                tested.append(
+                    f"offset {hypothesis.scheme}({hypothesis.offset:+d}): paper "
+                    f"position {position} maps to panel position {panel_position}, "
+                    f"which falls before the start of the panel sequence"
+                )
+                continue
+            detail = self.references.panel_probe_detail(
+                protein, subtype, panel_position, ref_aa
+            )
+            if detail["matched"]:
+                return None
+            tested.append(
+                self._panel_probe_detail_reason(detail, position, hypothesis.offset, ref_aa)
+            )
+        if not tested:
+            return (
+                f"no numbering hypothesis to test against the subtype panel for "
+                f"{ref_aa}{position}"
+            )
+        return (
+            f"{ref_aa}{position} matches no subtype-panel sequence at any tested "
+            f"offset: " + "; ".join(tested)
+        )
+
+    # ------------------------------------------------------------------
+    def _panel_probe_detail_reason(
+        self,
+        detail: dict[str, Any],
+        position: int,
+        offset: int,
+        ref_aa: str,
+    ) -> str:
+        """Turn one failed panel probe into a specific human-readable reason.
+
+        Each clause names the mapping explicitly: the paper position, the
+        offset applied to it, and the panel position that was then checked.
+        """
+        where = (
+            f"offset {offset:+d}: paper position {position} maps to panel "
+            f"position {position + offset}"
+        )
+        if not detail["protein_has_records"]:
+            return (
+                f"{where}, but the subtype panel has no sequences for protein "
+                f"{detail['protein_key']!r}"
+            )
+        if not detail["candidate_count"]:
+            subtypes = ", ".join(str(s) for s in detail["subtypes_present"])
+            return (
+                f"{where}, but the subtype panel has no "
+                f"{detail['subtype_wanted']!r} sequence for protein "
+                f"{detail['protein_key']!r} (panel subtypes: {subtypes})"
+            )
+        if not detail["position_in_range"]:
+            return (
+                f"{where}, but panel position {position + offset} is outside every "
+                f"{detail['candidate_count']} subtype-panel sequence(s)"
+            )
+        residues = detail["residues_at_position"]
+        found = ", ".join(f"{aa} ({count})" for aa, count in residues.items())
+        return (
+            f"{where}, but panel position {position + offset} holds {found} in the "
+            f"{detail['candidate_count']} subtype-panel sequence(s), not {ref_aa}"
         )

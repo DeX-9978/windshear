@@ -151,6 +151,8 @@ class PanelNumbering:
     strain: str = ""
     support: dict[int, int] = field(default_factory=dict)
     record_offsets: dict[str, list[int]] = field(default_factory=dict)
+    reasons: list[str] = field(default_factory=list)
+    record_reasons: dict[str, list[str]] = field(default_factory=dict)
 
     @property
     def usable(self) -> bool:
@@ -166,6 +168,8 @@ class PanelNumbering:
             "strain": self.strain,
             "support": {str(k): v for k, v in self.support.items()},
             "record_offsets": dict(self.record_offsets),
+            "reasons": list(self.reasons),
+            "record_reasons": {k: list(v) for k, v in self.record_reasons.items()},
         }
 
 

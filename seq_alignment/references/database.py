@@ -172,6 +172,56 @@ class ReferenceDB:
             for r in self.fallback_candidates(protein, subtype)
         )
 
+    def panel_probe_detail(
+        self,
+        protein: str,
+        subtype: str,
+        panel_position: int,
+        ref_aa: str,
+    ) -> dict[str, object]:
+        """Diagnostics for a failed panel probe: why nothing matched.
+
+        Returns ``matched=True`` when any candidate carries ``ref_aa`` at
+        ``panel_position``; otherwise the dict explains the failure (no panel
+        records for the protein, no record for the subtype, or the residue at
+        the position differs).
+        """
+        detail: dict[str, object] = {
+            "matched": False,
+            "protein_has_records": False,
+            "candidate_count": 0,
+            "subtypes_present": [],
+            "residues_at_position": {},
+            "position_in_range": False,
+        }
+        if panel_position < 1:
+            return detail
+
+        key = (protein or "").strip().upper()
+        protein_records = self._subtype_by_protein.get(key, [])
+        detail["protein_key"] = key
+        detail["subtype_wanted"] = subtype_for_protein(subtype, protein).upper()
+        detail["protein_has_records"] = bool(protein_records)
+        detail["subtypes_present"] = sorted(
+            {(r.subtype or "").upper() for r in protein_records if r.subtype}
+        )
+        candidates = self.fallback_candidates(protein, subtype)
+        detail["candidate_count"] = len(candidates)
+        residues: dict[str, int] = {}
+        in_range = False
+        for record in candidates:
+            residue = record.residue(panel_position)
+            if residue is None:
+                continue
+            in_range = True
+            residues[residue] = residues.get(residue, 0) + 1
+        detail["residues_at_position"] = dict(
+            sorted(residues.items(), key=lambda item: (-item[1], item[0]))
+        )
+        detail["position_in_range"] = in_range
+        detail["matched"] = residues.get(ref_aa, 0) > 0
+        return detail
+
     def select_fallback(
         self,
         protein: str,

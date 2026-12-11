@@ -111,6 +111,7 @@ def infer_panel_offset(
     observations: list[Observation],
     hypotheses: list[NumberingHypothesis],
     probe: Callable[[int, str], bool],
+    probe_detail: Callable[[int, str], str | None] | None = None,
 ) -> PanelNumbering:
     """Vote on the offset that lets the subtype panel reproduce the group's mutations.
 
@@ -126,8 +127,14 @@ def infer_panel_offset(
     chance - and picking one of those produces a confident wrong coordinate,
     which is worse than reporting nothing. A tie is reported as ambiguous rather
     than broken arbitrarily.
+
+    ``probe_detail`` optionally returns a human-readable reason for a failed
+    probe (``None`` when the probe matched); the reasons are collected into
+    ``PanelNumbering.reasons`` and folded into the unresolved evidence.
     """
     record_offsets: dict[str, list[int]] = {}
+    failure_reasons: list[str] = []
+    record_reasons: dict[str, list[str]] = {}
     for observation in observations:
         mutation = observation.mutation
         matching = [
@@ -136,6 +143,12 @@ def infer_panel_offset(
             if mutation.position + hypothesis.offset >= 1
             and probe(mutation.position + hypothesis.offset, mutation.ref_aa.upper())
         ]
+        if probe_detail is not None and not matching:
+            reason = probe_detail(mutation.position, mutation.ref_aa.upper())
+            if reason:
+                record_reasons.setdefault(observation.record_id, []).append(reason)
+                if reason not in failure_reasons:
+                    failure_reasons.append(reason)
         record_offsets[observation.record_id] = matching
 
     support: dict[int, int] = {}
@@ -147,18 +160,23 @@ def infer_panel_offset(
 
     if not support:
         explained = sum(1 for offsets in record_offsets.values() if offsets)
+        evidence = (
+            f"no mutation is uniquely explained by a single offset against the "
+            f"subtype panel ({explained} of {len(record_offsets)} mutation(s) "
+            f"match more than one offset or none)"
+        )
+        if failure_reasons:
+            evidence += "; " + "; ".join(failure_reasons)
         return PanelNumbering(
             offset=None,
             scheme=None,
             source="subtype panel vote",
             outcome="unresolved",
-            evidence=(
-                f"no mutation is uniquely explained by a single offset against the "
-                f"subtype panel ({explained} of {len(record_offsets)} mutation(s) "
-                f"match more than one offset or none)"
-            ),
+            evidence=evidence,
             support=support,
             record_offsets=record_offsets,
+            reasons=failure_reasons,
+            record_reasons=record_reasons,
         )
 
     ranked = sorted(support.items(), key=lambda item: (-item[1], item[0]))
@@ -178,6 +196,7 @@ def infer_panel_offset(
             ),
             support=support,
             record_offsets=record_offsets,
+            record_reasons=record_reasons,
         )
 
     decidable = sum(1 for offsets in record_offsets.values() if len(offsets) == 1)
@@ -195,6 +214,7 @@ def infer_panel_offset(
         ),
         support=support,
         record_offsets=record_offsets,
+        record_reasons=record_reasons,
     )
 
 

@@ -1,6 +1,6 @@
 """Numbering inference: hypotheses and joint per-group scoring."""
 
-from .hypotheses import generate_hypotheses, parse_hint
+from .hypotheses import NumberingHypothesis, generate_hypotheses, parse_hint
 from .inference import (
     HypothesisScore,
     Observation,
@@ -11,6 +11,7 @@ from .inference import (
 
 __all__ = [
     "HypothesisScore",
+    "NumberingHypothesis",
     "Observation",
     "generate_hypotheses",
     "infer_numbering",
