@@ -1,13 +1,12 @@
 """File-based dataset store (no database).
 
 Layout (see app/pipeline/filestore.py):
-    output/datasets/<name>.tsv         extraction rows (+ alignment_* columns)
+    output/datasets/<name>.tsv         extraction rows
     output/datasets/<name>.meta.json   {name, description, fields, metadata_fields,
-                                        created_at, alignment_template}
+                                        created_at}
 
 The TSV header is the sanitized extraction field names plus the metadata
-columns ``external_id,title,year,doi,record_index,extracted_at``. Alignment
-output columns (``alignment_{field}``) are appended to the header on merge.
+columns ``external_id,title,year,doi,record_index,extracted_at``.
 Rows are keyed by ``(external_id, record_index)``.
 """
 
@@ -72,7 +71,6 @@ def create_dataset(payload: DatasetCreate) -> None:
         "fields": [f.model_dump() for f in payload.fields],
         "metadata_fields": list(payload.metadata_fields),
         "created_at": now_iso(),
-        "alignment_template": None,
     }
     _write_meta(payload.name, meta)
     filestore.write_tsv(
@@ -112,86 +110,46 @@ def list_datasets() -> list[dict]:
     return results
 
 
-def write_records(name: str, field_names: list[str], rows: list[dict]) -> list[tuple[str, int]]:
-    """Append rows and return their (external_id, record_index) keys.
+def get_existing_external_ids(name: str) -> set[str]:
+    """Return the set of external_ids already written to the dataset TSV."""
+    header, rows = filestore.read_tsv(filestore.dataset_tsv_path(name))
+    if not header or "external_id" not in header:
+        return set()
+    idx = header.index("external_id")
+    return {row[idx] for row in rows if len(row) > idx and row[idx]}
 
-    Empty list when there is nothing to write.
+
+def write_records(name: str, field_names: list[str], rows: list[dict]) -> list[tuple[str, int]]:
+    """Append rows, skipping any whose external_id is already in the dataset.
+
+    Opens the TSV file once for the whole batch to avoid Windows file-lock
+    races that occur when opening/closing once per row. Returns the
+    (external_id, record_index) keys of the rows actually written.
     """
     if not rows:
         log.info("dataset write skipped name=%r: no rows", name)
         return []
     header = _tsv_header(field_names)
-    keys: list[tuple[str, int]] = []
-    tsv = filestore.dataset_tsv_path(name)
-    for row in rows:
-        values = [row.get(c) for c in header]
-        filestore.append_tsv_row(tsv, header, values)
-        keys.append((row.get("external_id"), int(row.get("record_index") or 0)))
-    log.info("dataset write name=%r rows=%d columns=%d", name, len(rows), len(header))
-    return keys
-
-
-def save_alignment_template(name: str, template: dict) -> None:
-    meta = _read_meta(name)
-    if meta is None:
-        raise DatasetNotFoundError(name)
-    meta["alignment_template"] = template
-    _write_meta(name, meta)
-    log.info("alignment template saved dataset=%r", name)
-
-
-def get_alignment_template(name: str) -> dict | None:
-    meta = _read_meta(name)
-    if meta is None:
-        return None
-    return meta.get("alignment_template")
-
-
-def clear_alignment_template(name: str) -> None:
-    meta = _read_meta(name)
-    if meta is None:
-        raise DatasetNotFoundError(name)
-    meta["alignment_template"] = None
-    _write_meta(name, meta)
-    log.info("alignment template cleared dataset=%r", name)
-
-
-def update_alignment_results(
-    name: str, keys: list[tuple[str, int]], columns: list[str], rows: list[dict]
-) -> None:
-    """Write alignment output values onto dataset rows by (external_id, record_index).
-
-    Missing ``alignment_{column}`` header columns are appended; the TSV is
-    rewritten atomically.
-    """
-    if not keys or not columns:
-        return
-    tsv = filestore.dataset_tsv_path(name)
-    header, raw_rows = filestore.read_tsv(tsv)
-    data_rows = [dict(zip(header, row)) for row in raw_rows]
-    align_columns = [_sanitize_column(f"alignment_{c}") for c in columns]
-    new_header = list(header)
-    for col in align_columns:
-        if col not in new_header:
-            new_header.append(col)
-    by_key = {(row.get("external_id"), int(row.get("record_index") or 0)): row for row in data_rows}
-    for key, values in zip(keys, rows):
-        target = by_key.get((key[0], int(key[1] or 0)))
-        if target is None:
-            continue
-        for col, value in zip(align_columns, values.values() if isinstance(values, dict) else values):
-            target[col] = "" if value is None else value
-    filestore.write_tsv(
-        tsv,
-        new_header,
-        [[row.get(c) for c in new_header] for row in data_rows],
-    )
+    existing = get_existing_external_ids(name)
+    new_rows = [r for r in rows if r.get("external_id") not in existing]
+    skipped = len(rows) - len(new_rows)
+    if not new_rows:
+        log.info(
+            "dataset write skipped name=%r: all %d row(s) already present",
+            name, len(rows),
+        )
+        return []
+    value_rows = [[row.get(c) for c in header] for row in new_rows]
+    filestore.append_tsv_rows(filestore.dataset_tsv_path(name), header, value_rows)
+    keys = [
+        (row.get("external_id"), int(row.get("record_index") or 0))
+        for row in new_rows
+    ]
     log.info(
-        "alignment results written dataset=%r rows=%d columns=%d",
-        name,
-        len(keys),
-        len(columns),
+        "dataset write name=%r rows=%d skipped=%d columns=%d",
+        name, len(new_rows), skipped, len(header),
     )
+    return keys
 
 
 def get_records(name: str, limit: int = 100, offset: int = 0) -> tuple[int, list[dict]]:
