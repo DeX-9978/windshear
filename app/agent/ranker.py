@@ -24,7 +24,7 @@ async def rank_papers(
     if not candidates:
         log.info("rank skipped: empty candidate pool")
         return []
-    if len(candidates) <= target:
+    if len(candidates) < target:
         log.info(
             "rank skipped: pool=%d <= target=%d, keeping all", len(candidates), target
         )

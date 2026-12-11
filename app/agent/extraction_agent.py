@@ -224,8 +224,22 @@ def _legal_actions(state: AgenticGraphState) -> list[str]:
             actions.remove("repair")  # nothing left to apply
     if not state.get("records") or state.get("records_deleted_last_repair"):
         actions.insert(0, "extract")
-    if state.get("review_repair_count", 0) >= state.get("max_review_repair_count", 2):
+    review_at_cap = (
+        state.get("review_repair_count", 0) >= state.get("max_review_repair_count", 2)
+    )
+    if review_at_cap:
         actions.remove("review")
+    # Enforce review before finish: if records exist and haven't been reviewed
+    # for the current extraction generation, finish is not legal while a review
+    # pass is still available. This makes the constraint visible in the LEGAL
+    # list shown to the model so it cannot choose finish and skip review.
+    if (
+        state.get("records")
+        and state.get("reviewed_generation") != state.get("extraction_generation", 1)
+        and not review_at_cap
+        and "finish" in actions
+    ):
+        actions.remove("finish")
     # Loop guard: if the same action returned the same result 2+ times in a row, remove it.
     if state.get("same_tool_streak", 0) >= 2:
         last = state.get("last_action", "")
@@ -518,19 +532,32 @@ def route_after_decide(state: AgenticGraphState) -> str:
     if decision is None:
         return "decide"
     action = decision["action"]
+    under_review_cap = (
+        state.get("review_repair_count", 0) < state.get("max_review_repair_count", 2)
+    )
     # Forced review: a post-review re-extraction armed a mandatory review pass.
     # Routing (not the decide prompt) enforces the gate so the model cannot
-    # bypass review by choosing finish or another action. If the review cap is
-    # already reached, fall through and let finalization mark records unreviewed.
-    if state.get("forced_review") and state.get(
-        "review_repair_count", 0
-    ) < state.get("max_review_repair_count", 2):
+    # bypass review by choosing finish or another action. This pass is owed to
+    # the fresh extraction generation, so it is exempt from the review-repair
+    # cap: without the exemption a re-extract after both passes were spent
+    # would finalize with every record unreviewed.
+    if state.get("forced_review"):
         return "review_repair"
     if action == "finish":
+        # Hard gate: if records exist and haven't been reviewed for the current
+        # extraction generation, intercept finish and run review_repair first.
+        # This is the safety net for the same constraint enforced in
+        # _legal_actions; it fires when forced_critique overrides the legal
+        # list or any other path the model uses to skip review.
+        generation = state.get("extraction_generation", 1)
+        if (
+            state.get("records")
+            and state.get("reviewed_generation") != generation
+            and under_review_cap
+        ):
+            return "review_repair"
         return "finalize"
-    if action == "review" and state.get(
-        "review_repair_count", 0
-    ) < state.get("max_review_repair_count", 2):
+    if action == "review" and under_review_cap:
         return "review_repair"
     if action not in _legal_actions(state):
         return "decide"
@@ -977,6 +1004,24 @@ async def _finalize_node(state: AgenticGraphState) -> AgenticGraphState:
             finish_reason += "; unreviewed_records: forced review not completed"
     else:
         finish_reason = None
+        if state.get("records"):
+            generation = state.get("extraction_generation", 1)
+            unreviewed = [
+                r
+                for r in state["records"]
+                if r.get("_reviewed_generation") != generation
+            ]
+            if unreviewed:
+                finish_reason = (
+                    f"unreviewed_records: {len(unreviewed)} record(s) lack a"
+                    f" reviewer verdict from extraction generation {generation}"
+                )
+        if finish_reason:
+            log.warning(
+                "agentic finalize reached with unreviewed records paper=%s %s",
+                state.get("paper_id"),
+                finish_reason,
+            )
     log.info(
         "agentic finalize paper=%s accepted=%d quarantined=%d halt=%s finish_reason=%s tool_counts=%s",
         ctx.paper.external_id,

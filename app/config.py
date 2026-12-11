@@ -74,7 +74,7 @@ class Settings:
         self.llm_timeout = _env_int("LLM_TIMEOUT", 300)
         self.http_timeout = _env_int("HTTP_TIMEOUT", 20)
         self.ncbi_max_rps = _env_float("NCBI_MAX_RPS", 3.0)
-        self.fetch_concurrency = _env_int("FETCH_CONCURRENCY", 3)
+        self.fetch_concurrency = _env_int("FETCH_CONCURRENCY", 2)
         self.search_results_per_round = _env_int("SEARCH_RESULTS_PER_ROUND", 10)
         self.search_pool_multiplier = _env_int("SEARCH_POOL_MULTIPLIER", 5)
         self.agent_max_steps_per_paper = _env_int("AGENT_MAX_STEPS_PER_PAPER", 15)
@@ -93,7 +93,12 @@ class Settings:
         self.extraction_chunk_overlap = _env_int("EXTRACTION_CHUNK_OVERLAP", 1500)
         self.thinking_max_tokens_bonus = _env_int("THINKING_MAX_TOKENS_BONUS", 12000)
         self.upload_max_bytes = _env_int("UPLOAD_MAX_BYTES", 52428800)
+        # Resolve relative paths against the repo root, not the process CWD:
+        # MCP clients spawn stdio servers with their own CWD (often a protected
+        # directory), which previously made ./logs and ./output unwritable.
         self.log_dir = Path(os.environ.get("LOG_DIR", "./logs"))
+        if not self.log_dir.is_absolute():
+            self.log_dir = BASE_DIR / self.log_dir
         self.log_level = os.environ.get("LOG_LEVEL", "INFO")
         self.log_max_bytes = _env_int("LOG_MAX_BYTES", 10 * 1024 * 1024)
         self.log_backup_count = _env_int("LOG_BACKUP_COUNT", 5)

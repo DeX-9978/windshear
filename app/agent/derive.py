@@ -30,6 +30,12 @@ REQUIRED_ROLES: dict[str, tuple[str, ...]] = {
     "residue_pair_by_direction": ("mutation", "neutral_residue", "negative_residue"),
 }
 
+# Extraction-rule keywords each processor consumes; rules mentioning them are
+# pointless (and reviewer-baiting) when the processor is not resolved.
+CONSUMED_LABELS: dict[str, tuple[str, ...]] = {
+    "residue_pair_by_direction": ("effect_direction",),
+}
+
 
 def _normalise_direction(record: dict) -> str | None:
     """Move the model's ``effect_direction`` label to a private key and validate it."""
@@ -103,6 +109,32 @@ def resolve_post_processors(context, domain: str | None) -> list[dict]:
             missing = sorted(set(REQUIRED_ROLES[name]) - set(mapping))
             log.info("post-processor %s skipped: no field for roles %s", name, missing)
     return resolved
+
+
+def filter_extraction_rules(
+    rules: list[str] | None, resolved_processors: list[dict]
+) -> list[str]:
+    """Drop domain extraction rules whose label no resolved processor consumes.
+
+    The virology pack asks the model to emit an ``effect_direction`` label on
+    every record; that label is only consumed by the residue-pair processor.
+    When that processor is not resolved (no residue fields in the run), the
+    rule would make the model emit an orphaned field, inconsistently, and
+    invite reviewer flags about a field the run never asked for. Rules are
+    kept whenever their label is consumed by a resolved processor.
+    """
+    if not rules:
+        return []
+    known = {key for keys in CONSUMED_LABELS.values() for key in keys}
+    consumed = {
+        key
+        for processor in resolved_processors
+        for key in CONSUMED_LABELS.get(processor.get("name", ""), ())
+    }
+    orphaned = known - consumed
+    if not orphaned:
+        return list(rules)
+    return [rule for rule in rules if not any(key in rule.lower() for key in orphaned)]
 
 
 def _matches(name: str, pattern: str) -> bool:

@@ -82,6 +82,6 @@ glossary_roles:
   - role: numbering
     field_patterns: ['(?i)^numbering(_?scheme)?$', '(?i)^aa_?numbering$', '(?i)^position_?numbering$']
 field_roles:
-  mutation: ['(?i)^mutations?$']
-  neutral_residue: ['(?i)^neutral_?aa$']
-  negative_residue: ['(?i)^negative_?aa$']
+  mutation: ['(?i)^mutations?$', '(?i)^substitutions?$']
+  neutral_residue: ['(?i)^neutral_?aa$', '(?i)^(wt|wild_?type|reference|parent(al)?|neutral)_?(aa|residue)$']
+  negative_residue: ['(?i)^negative_?aa$', '(?i)^(mut|mutant|alternate|alt|variant)_?(aa|residue)$']
