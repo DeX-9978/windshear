@@ -13,3 +13,6 @@ venv/
 *about.md
 /results/
 /scripts/
+/user_references/
+.copilot-scratch
+/tools/
