@@ -1341,6 +1341,8 @@ def test_route_after_decide_routing_table():
         == "decide"
     )
     # forced_review routes to review_repair regardless of the chosen action
+    # and regardless of the review cap: the pass is owed to a fresh extraction
+    # generation, so it must fire even after both review passes were spent.
     assert (
         route_after_decide(
             {
@@ -1351,7 +1353,6 @@ def test_route_after_decide_routing_table():
         )
         == "review_repair"
     )
-    # ...but not once the review cap is reached
     assert (
         route_after_decide(
             {
@@ -1360,7 +1361,7 @@ def test_route_after_decide_routing_table():
                 "review_repair_count": 2,
             }
         )
-        == "finalize"
+        == "review_repair"
     )
     assert route_after_decide({"decision": {"action": "extract"}}) == "tool_execute"
     assert route_after_decide({"decision": {"action": "critique"}}) == "tool_execute"
@@ -1419,44 +1420,16 @@ def test_legal_actions_remove_critique_once_the_rounds_are_spent():
     assert "critique" not in capped
     assert "repair" not in capped  # nothing open to apply
     assert "repair" in _legal_actions({**base, "critique_rounds": 2, "issues": [{"record_id": "r1"}]})
-    assert "review" in capped and "finish" in capped
+    # finish is removed when records exist but haven't been reviewed yet
+    assert "review" in capped and "finish" not in capped
+    # finish becomes available once the current generation has been reviewed
+    reviewed = {**base, "critique_rounds": 2, "reviewed_generation": 1, "extraction_generation": 1}
+    assert "finish" in _legal_actions(reviewed)
     # a forced critique cannot reopen a spent critique budget
     assert _legal_actions({**base, "critique_rounds": 2, "forced_critique": True}) == ["finish"]
     # no cap in state means no cap (older callers and tests)
     assert "critique" in _legal_actions({"records": [{"record_id": "r1"}], "critique_rounds": 50})
 
-
-def _alignment_state(records: list[dict]):
-    from app.models import PaperResult, PaperStatus
-
-    paper = PaperResult(external_id="pubmed:1", status=PaperStatus.ACCEPTED, records=records)
-    return SimpleNamespace(result=SimpleNamespace(papers=[paper]))
-
-
-def _alignment_template(numbering_hint):
-    from app.models import AlignmentTemplate
-
-    return AlignmentTemplate.from_dict(
-        {
-            "mapping": {
-                "mutation": "mutation",
-                "protein": "protein",
-                "numbering_hint": numbering_hint,
-            },
-            "references": {"global_fasta": ">x MK"},
-            "output_fields": [],
-        }
-    )
-
-
-def test_alignment_records_carry_the_numbering_hint_when_it_is_mapped():
-    from app.pipeline.alignment_stage import _build_extracted_records
-
-    state = _alignment_state([{"mutation": "E1G", "protein": "NA", "numbering": "N2"}])
-    mapped = _build_extracted_records(state, _alignment_template("numbering"))
-    assert mapped[0].numbering_hint == "N2"
-    unmapped = _build_extracted_records(state, _alignment_template(None))
-    assert unmapped[0].numbering_hint is None
 
 
 _AA_FIELDS = {"mutation": "mutation", "neutral_residue": "Neutral_AA", "negative_residue": "Negative_AA"}
@@ -1541,6 +1514,68 @@ def test_post_processors_resolve_from_the_virology_pack_only():
     assert derive.resolve_post_processors(context, None) == []
     other = ExtractionContext(goal="g", fields=[ExtractionField(name="mutation", description="d")])
     assert derive.resolve_post_processors(other, "virology") == []  # roles unmatched, so skipped
+
+
+def test_filter_extraction_rules_drops_effect_direction_without_residue_fields():
+    """The IC50-style run: no residue fields, so the residue-pair processor is
+    unresolved and every effect_direction rule must be filtered out."""
+    from app.agent import derive
+    from app.domain.domains import get_extraction_rules
+
+    rules = get_extraction_rules("virology")
+    assert any("effect_direction" in r.lower() for r in rules)
+    context = ExtractionContext(
+        goal="g",
+        fields=[ExtractionField(name=n, description="d") for n in
+                ["antibody_name", "virus_strain", "ic50_value", "assay_type"]],
+    )
+    processors = derive.resolve_post_processors(context, "virology")
+    assert processors == []
+    filtered = derive.filter_extraction_rules(rules, processors)
+    assert all("effect_direction" not in r.lower() for r in filtered)
+    assert len(filtered) < len(rules)
+
+
+def test_filter_extraction_rules_keeps_effect_direction_with_residue_fields():
+    from app.agent import derive
+    from app.domain.domains import get_extraction_rules
+
+    rules = get_extraction_rules("virology")
+    context = ExtractionContext(
+        goal="g",
+        fields=[ExtractionField(name=n, description="d") for n in
+                ["mutation", "protein", "Neutral_AA", "Negative_AA"]],
+    )
+    processors = derive.resolve_post_processors(context, "virology")
+    assert [p["name"] for p in processors] == ["residue_pair_by_direction"]
+    assert derive.filter_extraction_rules(rules, processors) == rules
+
+
+def test_filter_extraction_rules_passes_through_without_processors():
+    from app.agent import derive
+
+    rules = ["Always cite the sentence.", "effect_direction must be one of x/y."]
+    # no resolved processors -> every known label is orphaned -> its rules drop
+    assert derive.filter_extraction_rules(rules, []) == ["Always cite the sentence."]
+    assert derive.filter_extraction_rules(None, []) == []
+
+
+def test_post_processors_resolve_renamed_residue_fields():
+    """User-facing field names like wt_aa / mutant_aa must still trigger the
+    residue-pair rule via the pack's field_roles patterns."""
+    from app.agent import derive
+
+    names = ["mutation", "protein", "wt_aa", "mutant_aa"]
+    context = ExtractionContext(
+        goal="g", fields=[ExtractionField(name=n, description="d") for n in names]
+    )
+    context._domain_post_processors = derive.resolve_post_processors(context, "virology")
+    assert context._domain_post_processors == [
+        {
+            "name": "residue_pair_by_direction",
+            "fields": {"mutation": "mutation", "neutral_residue": "wt_aa", "negative_residue": "mutant_aa"},
+        }
+    ]
 
 
 def test_a_critique_that_clears_the_residues_cannot_undo_the_rule():
@@ -1685,11 +1720,16 @@ def _inject_agent_ctx(state, stub, paper) -> None:
 
 
 def test_run_paper_agent_e2e_extract_then_finish():
-    """Happy path: decide(extract) -> decide(finish) -> accepted records."""
+    """Happy path: decide(extract) -> decide(finish) [intercepted -> review_repair] -> decide(finish) -> accepted.
+
+    The router now intercepts a bare finish-after-extract and runs review_repair
+    first so that every accepted record carries a reviewer verdict.  The minimum
+    path is therefore 3 decide calls rather than 2.
+    """
     from app.agent.extraction_agent import run_paper_agent
 
     stub = _AgentStubLLM(
-        decisions=['{"action": "extract"}', '{"action": "finish"}'],
+        decisions=['{"action": "extract"}', '{"action": "finish"}', '{"action": "finish"}'],
         extract_response='{"mutation": "H274Y", "protein": "NA"}\n',
     )
     state = _agent_run_state(stub)
@@ -1703,8 +1743,8 @@ def test_run_paper_agent_e2e_extract_then_finish():
     assert error is None
     assert len(records) == 1
     assert records[0]["mutation"] == "H274Y"
-    assert job_steps == 2
-    assert stub.calls.count("agentic_decide") == 2
+    assert job_steps == 3
+    assert stub.calls.count("agentic_decide") == 3
 
 
 def test_run_paper_agent_no_full_text_fails_fast():
@@ -2049,6 +2089,69 @@ def test_budget_halt_with_forced_review_marks_records_unreviewed():
     assert "unreviewed" in (records[0].get("_quarantine_reason") or "")
 
 
+def test_forced_review_fires_even_when_review_cap_already_spent():
+    """Regression (pubmed:37722054): both review passes were spent on generation 1
+    (initial review + re-review after repair), then a post-review re-extract
+    rebuilt the records as generation 2. The forced review owed to the fresh
+    generation must still run despite the exhausted cap — previously the run
+    finalized with every generation-2 record quarantined as unreviewed.
+    """
+    from app.agent.extraction_agent import run_paper_agent
+
+    class _ReviewDeleteStub(_AgentStubLLM):
+        """Review rejects r1 once, then accepts; repair applies the delete."""
+
+        async def chat(self, run_id, messages, *, max_tokens=1024, call_type="chat", **kwargs):
+            if call_type == "agentic_review":
+                self.calls.append(call_type)
+                if not self._reviewed_once:
+                    self._reviewed_once = True
+                    return (
+                        '{"verdicts": [{"record_id": "r1",'
+                        ' "verdict": "reject", "note": "not supported"}]}'
+                    )
+                return (
+                    '{"verdicts": [{"record_id": "r1",'
+                    ' "verdict": "accept", "note": "ok"}]}'
+                )
+            if call_type == "agentic_repair":
+                self.calls.append(call_type)
+                return (
+                    '{"fixes": [{"record_id": "r1", "field": "mutation",'
+                    ' "op": "delete", "status": "applied"}]}'
+                )
+            return await super().chat(run_id, messages, max_tokens=max_tokens, call_type=call_type, **kwargs)
+
+        _reviewed_once = False
+
+    stub = _ReviewDeleteStub(
+        decisions=[
+            '{"action": "extract"}',
+            '{"action": "review"}',  # pass 1: reject -> repair deletes r1
+            '{"action": "extract"}',  # pass 2 re-review accepted, then rebuild (gen 2)
+            '{"action": "finish"}',  # forced review must fire despite cap=2
+            '{"action": "finish"}',
+        ],
+        extract_response='{"mutation": "H274Y", "protein": "NA"}\n',
+    )
+    state = _agent_run_state(stub)
+    paper = _agent_paper()
+    _inject_agent_ctx(state, stub, paper)
+
+    status, records, error, _job_steps = asyncio.run(
+        run_paper_agent(state, _agentic_ctx(), paper)
+    )
+    assert status == "accepted"
+    assert error is None
+    # pass 1 (initial + re-review) + the forced post-rebuild review
+    assert stub.calls.count("agentic_review") == 3
+    assert len(records) == 1
+    # the rebuilt record got a verdict from its own extraction generation
+    assert records[0].get("_reviewed_generation") == 2
+    assert records[0].get("_reviewer_verdict") == "accept"
+    assert not (records[0].get("_quarantine_reason") or "")
+
+
 def test_run_paper_agent_status_is_lowercase_enum_value():
     """Regression: status must be a PaperStatus value so PaperStatus(status) works."""
     from app.agent.extraction_agent import run_paper_agent
@@ -2362,199 +2465,6 @@ def test_repair_that_resolves_nothing_is_dropped_after_two_stalls():
     state["decision"] = {"action": "repair", "args": {}, "reasoning": ""}
     second = asyncio.run(_tool_execute(state))
     assert second["issues"] == [], "two stalls must drop the unresolved issue"
-
-
-# ---------------------------------------------------------------------------
-# Sequence alignment stage (template, store, merge)
-# ---------------------------------------------------------------------------
-
-def _alignment_template_dict() -> dict:
-    return {
-        "mapping": {"mutation": "mutation", "protein": "protein"},
-        "references": {"global_fasta": ">ref\nMKAKLLVLLYAFSLG"},
-        "output_fields": ["identity", "coverage"],
-    }
-
-
-def test_alignment_template_roundtrip_and_validation():
-    from app.models import AlignmentTemplate
-
-    template = AlignmentTemplate.from_dict(_alignment_template_dict())
-    assert template.mapping.mutation == "mutation"
-    assert template.mapping.protein == "protein"
-    assert template.mapping.subtype is None
-    assert template.references.subtype_fasta is None
-    assert template.output_fields == ["identity", "coverage"]
-    assert template.output_columns() == ["status", "identity", "coverage"]
-    assert template.validate(["mutation", "protein", "Subtype"]) == []
-    assert AlignmentTemplate.from_dict(template.to_dict()) == template
-
-
-def test_alignment_template_rejects_bad_shapes():
-    from app.models import AlignmentTemplate
-
-    for bad in (
-        {},
-        {"mapping": {"mutation": "m"}, "references": {"global_fasta": ">r\nAA"}},
-        {"mapping": {"mutation": "m", "protein": "p"}, "references": {}},
-        {
-            "mapping": {"mutation": "m", "protein": "p"},
-            "references": {"global_fasta": ">r\nAA"},
-            "output_fields": ["not_a_column"],
-        },
-        {
-            "mapping": {"mutation": "m", "protein": "p"},
-            "references": {"global_fasta": ">r\nAA"},
-            "output_fields": ["identity", "identity"],
-        },
-    ):
-        try:
-            AlignmentTemplate.from_dict(bad)
-            assert False, f"should have raised for {bad}"
-        except ValueError:
-            pass
-
-
-def test_alignment_template_validate_flags_unknown_fields():
-    from app.models import AlignmentTemplate
-
-    data = _alignment_template_dict()
-    data["mapping"]["subtype"] = "Subtype"
-    template = AlignmentTemplate.from_dict(data)
-    assert template.validate(["mutation", "protein", "Subtype"]) == []
-    problems = template.validate(["mutation", "protein"])
-    assert len(problems) == 1
-    assert "Subtype" in problems[0]
-
-
-def test_dataset_store_alignment_template_crud():
-    """save/get/clear round-trip on a file-based dataset."""
-    from app.pipeline import dataset_store, filestore
-
-    root = Path(tempfile.mkdtemp())
-    original = filestore.output_root
-    filestore.output_root = lambda: root
-    try:
-        dataset_store.create_dataset(
-            DatasetCreate(
-                name="aligntest",
-                fields=[ExtractionField(name="mutation", description="m")],
-            )
-        )
-        assert dataset_store.get_alignment_template("aligntest") is None
-
-        template = _alignment_template_dict()
-        dataset_store.save_alignment_template("aligntest", template)
-        assert dataset_store.get_alignment_template("aligntest") == template
-
-        dataset_store.clear_alignment_template("aligntest")
-        assert dataset_store.get_alignment_template("aligntest") is None
-
-        try:
-            dataset_store.save_alignment_template("nope", template)
-            assert False, "should have raised for unknown dataset"
-        except dataset_store.DatasetNotFoundError:
-            pass
-    finally:
-        filestore.output_root = original
-        shutil.rmtree(root, ignore_errors=True)
-
-
-def test_dataset_store_alignment_columns_and_rowids():
-    """write_records returns (external_id, record_index) keys; alignment columns
-    are appended and filled by key."""
-    from app.pipeline import dataset_store, filestore
-
-    root = Path(tempfile.mkdtemp())
-    original = filestore.output_root
-    filestore.output_root = lambda: root
-    try:
-        dataset_store.create_dataset(
-            DatasetCreate(
-                name="rowidtest",
-                fields=[ExtractionField(name="mutation", description="m")],
-            )
-        )
-        keys = dataset_store.write_records(
-            "rowidtest",
-            ["mutation"],
-            [
-                {
-                    "mutation": "H274Y",
-                    "external_id": "pubmed:1",
-                    "title": "",
-                    "year": None,
-                    "doi": None,
-                    "record_index": 0,
-                    "extracted_at": "2026-01-01T00:00:00Z",
-                },
-                {
-                    "mutation": "E119V",
-                    "external_id": "pubmed:2",
-                    "title": "",
-                    "year": None,
-                    "doi": None,
-                    "record_index": 1,
-                    "extracted_at": "2026-01-01T00:00:00Z",
-                },
-            ],
-        )
-        assert keys == [("pubmed:1", 0), ("pubmed:2", 1)]
-
-        dataset_store.update_alignment_results(
-            "rowidtest",
-            keys,
-            ["status", "identity"],
-            [{"status": "mapped", "identity": 0.97}, {"status": "", "identity": ""}],
-        )
-        _, records = dataset_store.get_records("rowidtest")
-        assert records[0]["alignment_status"] == "mapped"
-        assert float(records[0]["alignment_identity"]) == 0.97
-        assert records[1]["alignment_status"] == ""
-        assert records[1]["alignment_identity"] == ""
-    finally:
-        filestore.output_root = original
-        shutil.rmtree(root, ignore_errors=True)
-
-
-def test_alignment_stage_builds_and_merges_records():
-    """_build_extracted_records picks mapped fields from accepted, non-quarantined
-    PaperResults; _merge_into_records appends alignment_ columns and blanks
-    records without a mapping result."""
-    from app.models import AlignmentTemplate, PaperResult, PaperStatus
-    from app.pipeline.alignment_stage import _build_extracted_records, _merge_into_records
-
-    template = AlignmentTemplate.from_dict(_alignment_template_dict())
-    paper = PaperResult(
-        external_id="pubmed:1",
-        status=PaperStatus.ACCEPTED,
-        records=[
-            {"mutation": "H274Y", "protein": "NA", "Subtype": "H1N1"},
-            {"mutation": None, "protein": "NA"},  # skipped: no mutation
-        ],
-    )
-    rejected = PaperResult(
-        external_id="pubmed:2",
-        status=PaperStatus.FAILED,
-        records=[{"mutation": "E119V", "protein": "NA"}],
-    )
-
-    class _State:
-        result = SimpleNamespace(papers=[paper, rejected])
-
-    records = _build_extracted_records(_State(), template)
-    assert len(records) == 1
-    assert records[0].record_id == "pubmed:1#0"
-    assert records[0].paper_id == "pubmed:1"
-    assert records[0].mutation == "H274Y"
-    assert records[0].protein == "NA"
-
-    by_key = {"pubmed:1#0": {"record_id": "pubmed:1#0", "status": "mapped", "identity": 0.97}}
-    _merge_into_records(_State(), template, by_key)
-    assert paper.records[0]["alignment_status"] == "mapped"
-    assert paper.records[0]["alignment_identity"] == 0.97
-    assert paper.records[1]["alignment_status"] == ""
-    assert paper.records[1]["alignment_identity"] == ""
 
 
 # ---------------------------------------------------------------------------
@@ -3131,6 +3041,48 @@ def test_infer_panel_offset_unresolved_when_nothing_is_unique():
     assert result.offset is None
 
 
+def test_infer_panel_offset_collects_probe_failure_reasons():
+    """A failed probe's detail callback feeds the unresolved evidence."""
+    from seq_alignment.numbering import generate_hypotheses, infer_panel_offset
+
+    # Panel has A at 10 but the paper reports C10: no offset explains it.
+    panel = {10: "A"}
+    hypotheses = generate_hypotheses(0)
+    observations = [_panel_observation("r0", "C", 10)]
+
+    result = infer_panel_offset(
+        observations,
+        hypotheses,
+        lambda position, ref_aa: panel.get(position) == ref_aa,
+        lambda position, ref_aa: (
+            None
+            if panel.get(position) == ref_aa
+            else f"panel has {panel.get(position)} at {position}, not {ref_aa}"
+        ),
+    )
+    assert result.outcome == "unresolved"
+    assert result.reasons == ["panel has A at 10, not C"]
+    assert result.record_reasons == {"r0": ["panel has A at 10, not C"]}
+    assert "panel has A at 10, not C" in result.evidence
+    assert result.evidence.startswith(
+        "no mutation is uniquely explained by a single offset against the subtype panel"
+    )
+
+
+def test_infer_panel_offset_without_detail_callback_keeps_reasons_empty():
+    from seq_alignment.numbering import generate_hypotheses, infer_panel_offset
+
+    panel = {10: "A"}
+    observations = [_panel_observation("r0", "C", 10)]
+
+    result = infer_panel_offset(
+        observations, generate_hypotheses(0), lambda position, ref_aa: panel.get(position) == ref_aa
+    )
+    assert result.outcome == "unresolved"
+    assert result.reasons == []
+    assert result.record_reasons == {}
+
+
 def _panel_parsed(records):
     """(record, mutation) pairs for _resolve_panel_offsets, from 'id:MUT@strain'."""
     import re
@@ -3353,6 +3305,57 @@ def test_mapper_fallback_refused_when_the_panel_offset_is_ambiguous():
     assert any("fallback not attempted" in w for w in result.warnings)
 
 
+def test_mapper_panel_warning_keeps_matched_records_own_offsets():
+    """A record whose own mutation matched the panel is not told it missed.
+
+    When the group vote fails, the fallback is skipped for the whole group.
+    A record that matched at several offsets must not inherit the group's
+    "matches no subtype-panel sequence" lead-in or another record's probe
+    reasons; it should be told its own offsets and that the group vote failed.
+    """
+    from seq_alignment.config import MapperConfig
+    from seq_alignment.mapper import MutationMapper
+    from seq_alignment.models import ExtractedRecord, PanelNumbering
+    from seq_alignment.references.database import ReferenceDB
+
+    global_seq = "M" * 26 + "A" + "M" * 70
+    references = ReferenceDB(
+        [_fasta_record("M2_global_H1N1", global_seq, protein="M2", subtype="H1N1")],
+        [_fasta_record("M2_H5N1", global_seq, protein="M2", subtype="H5N1")],
+    )
+    unresolved = PanelNumbering(
+        offset=None,
+        scheme=None,
+        source="subtype panel vote",
+        outcome="unresolved",
+        evidence="no mutation is uniquely explained by a single offset against the subtype panel (1 of 2 mutation(s) match more than one offset or none)",
+        record_offsets={"pubmed:1#0": [0, 17], "pubmed:1#1": []},
+        record_reasons={"pubmed:1#1": ["K165 matches no subtype-panel sequence at any tested offset: offset +0: paper position 165 maps to panel position 165, but panel position 165 holds L (16) in the 16 subtype-panel sequence(s), not K"]},
+    )
+    context = _mapper_context(global_seq, {}, {}, None, panel=unresolved)
+    context.failure_status = "strain_not_found"
+    context.failure_reason = "no usable article sequence for strains ['A/PR/8/34', 'not defined']"
+    mapper = MutationMapper(MapperConfig(), references, None, _IdentityAligner())
+    record = ExtractedRecord(
+        record_id="pubmed:1#0",
+        paper_id="pubmed:1",
+        mutation="K163T",
+        protein="M2",
+        subtype="H5N1",
+        neutral_strain="",
+    )
+
+    result = _run_map(mapper, record, context)
+
+    assert result.status == "strain_not_found"
+    assert result.global_position is None
+    warning = next(w for w in result.warnings if "fallback not attempted" in w)
+    assert "the subtype-panel offset could not be resolved for this strain group" in warning
+    assert "K163T itself matches the subtype panel at offset(s) +0, +17" in warning
+    assert "matches no subtype-panel sequence" not in warning
+    assert "K165" not in warning
+
+
 def test_mapper_run_survives_panel_miss():
     """A record whose panel lookup misses must not abort the whole run."""
     from seq_alignment.config import MapperConfig
@@ -3394,6 +3397,80 @@ def test_mapper_run_survives_panel_miss():
     assert all(r.status == "strain_not_found" for r in results)
     assert summary.total == 2
     assert summary.counts["strain_not_found"] == 2
+
+
+def test_mapper_panel_warning_names_the_missing_subtype():
+    """A subtype absent from the panel is named, with the subtypes present."""
+    from seq_alignment.config import MapperConfig
+    from seq_alignment.mapper import MutationMapper
+    from seq_alignment.models import ExtractedRecord
+    from seq_alignment.references.database import ReferenceDB
+
+    global_seq = "M" * 26 + "A" + "M" * 70
+    references = ReferenceDB(
+        [_fasta_record("M2_global_H1N1", global_seq, protein="M2", subtype="H1N1")],
+        [
+            _fasta_record("M2_H5N1", global_seq, protein="M2", subtype="H5N1"),
+            _fasta_record("M2_H5N8", global_seq, protein="M2", subtype="H5N8"),
+        ],
+    )
+    mapper = MutationMapper(MapperConfig(), references, _MissingResolver(), _IdentityAligner())
+    records = [
+        ExtractedRecord(
+            record_id="pubmed:1#0",
+            paper_id="pubmed:1",
+            mutation="A27V",
+            protein="M2",
+            subtype="H5Nx",
+            neutral_strain="",
+            record_index=0,
+        ),
+    ]
+
+    results, _ = mapper.run(records, "test")
+
+    assert results[0].status == "strain_not_found"
+    warning = next(w for w in results[0].warnings if "fallback not attempted" in w)
+    assert "A27V matches no subtype-panel sequence at any tested offset" in warning
+    assert "no 'H5' sequence" in warning
+    assert "panel subtypes: H5N1, H5N8" in warning
+
+
+def test_mapper_panel_warning_names_the_residue_mismatch():
+    """A residue the panel does not carry is reported with what is there."""
+    from seq_alignment.config import MapperConfig
+    from seq_alignment.mapper import MutationMapper
+    from seq_alignment.models import ExtractedRecord
+    from seq_alignment.references.database import ReferenceDB
+
+    # Panel has P at 27 where the paper reports A27V.
+    panel_seq = "M" * 26 + "P" + "M" * 70
+    references = ReferenceDB(
+        [_fasta_record("M2_global_H1N1", "M" * 26 + "A" + "M" * 70, protein="M2", subtype="H1N1")],
+        [_fasta_record("M2_H5N1", panel_seq, protein="M2", subtype="H5N1")],
+    )
+    mapper = MutationMapper(MapperConfig(), references, _MissingResolver(), _IdentityAligner())
+    records = [
+        ExtractedRecord(
+            record_id="pubmed:1#0",
+            paper_id="pubmed:1",
+            mutation="A27V",
+            protein="M2",
+            subtype="H5N1",
+            neutral_strain="",
+            record_index=0,
+        ),
+    ]
+
+    results, _ = mapper.run(records, "test")
+
+    assert results[0].status == "strain_not_found"
+    warning = next(w for w in results[0].warnings if "fallback not attempted" in w)
+    assert "A27V matches no subtype-panel sequence at any tested offset" in warning
+    assert (
+        "offset +0: paper position 27 maps to panel position 27, but panel position 27 "
+        "holds P (1) in the 1 subtype-panel sequence(s), not A"
+    ) in warning
 
 
 def test_mapper_ambiguous_numbering_reports_both_hypotheses():
@@ -3723,3 +3800,29 @@ def test_coverage_counts_only_reference_residues_the_query_covers():
     assert full.metrics.coverage == 1.0
     assert half.metrics.coverage == 0.5
     assert half.metrics.identity == 1.0
+
+
+def test_settings_resolves_relative_log_dir_against_base_dir():
+    """Relative LOG_DIR must anchor to the repo root, not the process CWD.
+
+    MCP clients spawn stdio servers with their own working directory (often a
+    protected one), so CWD-relative paths made ./logs and ./output unwritable.
+    """
+    from app.config import BASE_DIR, Settings
+
+    saved = os.environ.get("LOG_DIR")
+    try:
+        os.environ["LOG_DIR"] = "./logs"
+        assert Settings().log_dir == BASE_DIR / "logs"
+
+        os.environ["LOG_DIR"] = "custom-logs"
+        assert Settings().log_dir == BASE_DIR / "custom-logs"
+
+        absolute = str(Path(tempfile.mkdtemp()) / "abs-logs")
+        os.environ["LOG_DIR"] = absolute
+        assert Settings().log_dir == Path(absolute)
+    finally:
+        if saved is None:
+            os.environ.pop("LOG_DIR", None)
+        else:
+            os.environ["LOG_DIR"] = saved

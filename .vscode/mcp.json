@@ -1,0 +1,21 @@
+{
+    "servers": {
+      "extraction-mode": {
+        "type": "stdio",
+        "command": "C:\\Users\\dineshd\\Documents\\2026\\AI-Pipeline\\windshear\\.venv\\Scripts\\python.exe",
+        "args": ["-m", "mcp_extraction"],
+        "env": {
+          "PYTHONPATH": "C:\\Users\\dineshd\\Documents\\2026\\AI-Pipeline\\windshear"
+        }
+      },
+      "alignment-mode": {
+        "type": "stdio",
+        "command": "C:\\Users\\dineshd\\Documents\\2026\\AI-Pipeline\\windshear\\.venv\\Scripts\\python.exe",
+        "args": ["-m", "mcp_alignment"],
+        "env": {
+          "PYTHONPATH": "C:\\Users\\dineshd\\Documents\\2026\\AI-Pipeline\\windshear"
+        }
+      }
+    }
+  }
+  
