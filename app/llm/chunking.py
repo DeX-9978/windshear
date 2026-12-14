@@ -1,22 +1,37 @@
 from __future__ import annotations
 
 import re
+from typing import Callable
 
-# A table row: starts with a mutation-like token or a strain designation, contains
-# several column separators (2+ spaces or a pipe), and is not a heading.
-_ROW_RE = re.compile(
-    r"^\s*(?:[A-Z]\d{1,4}[A-Z]?\b|A/[A-Z][a-z]+/\d+/\d{4}|B/[A-Z][a-z]+/\d+/\d{4})"
-)
+_DEFAULT_ROW_PATTERNS = [
+    r"[A-Z]\d{1,4}[A-Z]?\b",
+    r"A/[A-Z][a-z]+/\d+/\d{4}",
+    r"B/[A-Z][a-z]+/\d+/\d{4}",
+]
+
 _TABLE_HINT_RE = re.compile(r"(?:\s{2,}|\t|\|){1,}")
 
 
-def _is_table_line(line: str) -> bool:
-    if not _TABLE_HINT_RE.search(line):
-        return False
-    return bool(_ROW_RE.match(line))
+def _build_row_re(patterns: list[str]) -> re.Pattern:
+    combined = "|".join(f"(?:{p})" for p in patterns)
+    return re.compile(r"^\s*(?:" + combined + r")")
 
 
-def rolling_chunks(text: str, size: int, overlap: int) -> list[str]:
+_ROW_RE = _build_row_re(_DEFAULT_ROW_PATTERNS)
+
+
+def _make_is_table_line(patterns: list[str] | None) -> Callable[[str], bool]:
+    row_re = _build_row_re(patterns) if patterns else _ROW_RE
+
+    def _check(line: str) -> bool:
+        if not _TABLE_HINT_RE.search(line):
+            return False
+        return bool(row_re.match(line))
+
+    return _check
+
+
+def rolling_chunks(text: str, size: int, overlap: int, table_row_patterns: list[str] | None = None) -> list[str]:
     """Split text into rolling chunks of `size` chars with `overlap` tail overlap.
 
     Table-aware: a table block (contiguous run of table-like lines) is kept
@@ -28,12 +43,14 @@ def rolling_chunks(text: str, size: int, overlap: int) -> list[str]:
     if len(text) <= size:
         return [text]
 
+    is_table_line = _make_is_table_line(table_row_patterns)
+
     lines = text.split("\n")
     # Group lines into blocks: table blocks stay atomic, others are plain lines.
     blocks: list[list[str]] = []
     current_table: list[str] | None = None
     for line in lines:
-        if _is_table_line(line):
+        if is_table_line(line):
             if current_table is None:
                 current_table = []
                 blocks.append(current_table)
@@ -46,7 +63,7 @@ def rolling_chunks(text: str, size: int, overlap: int) -> list[str]:
     # each table block.
     decorated: list[list[str]] = []
     for i, block in enumerate(blocks):
-        if _is_table_line(block[0]) and i > 0:
+        if is_table_line(block[0]) and i > 0:
             header = None
             for j in range(i - 1, -1, -1):
                 candidate = blocks[j][0]

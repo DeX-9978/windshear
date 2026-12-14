@@ -26,6 +26,8 @@ class DomainPack:
         field_roles: dict[str, list[str]] | None = None,
         glossary_roles: list[str] | None = None,
         glossary_field_patterns: dict[str, list[str]] | None = None,
+        field_specs: dict[str, dict] | None = None,
+        table_row_patterns: list[str] | None = None,
     ) -> None:
         self.name = name
         self.triggers = triggers
@@ -42,6 +44,10 @@ class DomainPack:
         # identity_roles derivation so the two lists cannot silently diverge).
         self.glossary_roles: list[str] = glossary_roles or []
         self.glossary_field_patterns: dict[str, list[str]] = glossary_field_patterns or {}
+        # Per-field validation specs: {field_name: {pattern?: str, enum?: list[str]}}.
+        self.field_specs: dict[str, dict] = field_specs or {}
+        # Regexes for table-row detection (passed to rolling_chunks).
+        self.table_row_patterns: list[str] = table_row_patterns or []
 
 
 @lru_cache(maxsize=1)
@@ -85,6 +91,14 @@ def load_packs() -> dict[str, DomainPack]:
                 for role in [str(entry.get("role") or "")]
                 if role
             },
+            field_specs={
+                str(spec["name"]): {
+                    k: v for k, v in spec.items() if k != "name"
+                }
+                for spec in (data.get("field_specs") or [])
+                if isinstance(spec, dict) and spec.get("name")
+            },
+            table_row_patterns=[str(p) for p in (data.get("table_row_patterns") or [])],
         )
     return packs
 
@@ -179,6 +193,18 @@ def get_post_processors(name: str | None) -> tuple[list[str], dict[str, list[str
     if pack is None:
         return [], {}
     return list(pack.post_processors), dict(pack.field_roles)
+
+
+def get_field_specs(name: str | None) -> dict[str, dict]:
+    """Per-field validation specs from the domain pack: {field_name: {pattern?, enum?}}."""
+    pack = load_packs().get(name) if name else None
+    return dict(pack.field_specs) if pack else {}
+
+
+def get_table_row_patterns(name: str | None) -> list[str]:
+    """Regex patterns for table-row detection, used by rolling_chunks."""
+    pack = load_packs().get(name) if name else None
+    return list(pack.table_row_patterns) if pack else []
 
 
 def get_glossary_config(name: str | None) -> tuple[list[str], dict[str, list[str]]]:

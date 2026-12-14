@@ -18,6 +18,9 @@ class ExtractionField(BaseModel):
     # Marks a field as part of the record's identity (what makes one instance
     # distinct). Equivalent to listing it in ExtractionContext.identity_fields.
     identity: bool = False
+    # Optional validation hints; the domain pack may supply defaults for these.
+    pattern: str | None = None
+    enum: list[str] | None = None
 
 
 class ExtractionContext(BaseModel):

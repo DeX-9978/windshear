@@ -75,6 +75,7 @@ class Settings:
         self.http_timeout = _env_int("HTTP_TIMEOUT", 20)
         self.ncbi_max_rps = _env_float("NCBI_MAX_RPS", 3.0)
         self.fetch_concurrency = _env_int("FETCH_CONCURRENCY", 2)
+        self.paper_concurrency = _env_int("PAPER_CONCURRENCY", 2)
         self.search_results_per_round = _env_int("SEARCH_RESULTS_PER_ROUND", 10)
         self.search_pool_multiplier = _env_int("SEARCH_POOL_MULTIPLIER", 5)
         self.agent_max_steps_per_paper = _env_int("AGENT_MAX_STEPS_PER_PAPER", 15)

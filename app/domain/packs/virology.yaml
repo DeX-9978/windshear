@@ -85,3 +85,16 @@ field_roles:
   mutation: ['(?i)^mutations?$', '(?i)^substitutions?$']
   neutral_residue: ['(?i)^neutral_?aa$', '(?i)^(wt|wild_?type|reference|parent(al)?|neutral)_?(aa|residue)$']
   negative_residue: ['(?i)^negative_?aa$', '(?i)^(mut|mutant|alternate|alt|variant)_?(aa|residue)$']
+field_specs:
+  - name: mutation
+    pattern: "^[A-Z]\\d+[A-Z]$"
+  - name: protein
+    enum: [HA, NA, M1, M2, NS1, NS2, NP, PA, PB1, PB2]
+  - name: Effects
+    enum: [Antigenic Drift, Virulence, Host Specificity Shift, Mild Drug Resistance, Strong Drug Resistance, Other]
+  - name: Interaction
+    enum: [none, antibody, hostProtein, drug, nucleic_acids, other]
+table_row_patterns:
+  - "^[A-Z]\\d{1,4}[A-Z]?\\b"
+  - "A/[A-Z][a-z]+/\\d+/\\d{4}"
+  - "B/[A-Z][a-z]+/\\d+/\\d{4}"
