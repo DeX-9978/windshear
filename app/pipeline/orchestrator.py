@@ -78,52 +78,63 @@ async def execute_run(state: RunState) -> None:
         context._domain_extraction_rules = derive.filter_extraction_rules(
             state.domain_extraction_rules, context._domain_post_processors
         )
+        from app.domain.domains import get_field_specs, get_table_row_patterns
+        context._domain_field_specs = get_field_specs(state.domain)
+        context._table_row_patterns = get_table_row_patterns(state.domain)
         await _resolve_identity(state, context)
         fetch_sem = asyncio.Semaphore(state.settings.fetch_concurrency)
-        log.info("processing %d paper(s)", len(state.papers))
-        for paper in state.papers:
-            if state.cancelled:
-                raise _Cancelled()
-            if paper.ingest_error:
-                log.warning(
-                    "skipping paper=%s: ingest error %s", paper.external_id, paper.ingest_error
+        paper_sem = asyncio.Semaphore(state.settings.paper_concurrency)
+        lock = asyncio.Lock()
+        log.info("processing %d paper(s) (concurrency=%d)", len(state.papers), state.settings.paper_concurrency)
+
+        async def _run_one_paper(paper: Paper) -> None:
+            async with paper_sem:
+                if state.cancelled:
+                    return
+                if paper.ingest_error:
+                    log.warning(
+                        "skipping paper=%s: ingest error %s", paper.external_id, paper.ingest_error
+                    )
+                    result = paper.to_result(
+                        PaperStatus.FAILED,
+                        stop_reason="ingest_error",
+                        error=paper.ingest_error,
+                    )
+                    async with lock:
+                        state.result.papers.append(result)
+                    await asyncio.to_thread(persistence.write_paper_row, run_id, result)
+                    await state.emitter.emit(
+                        "ingest", "failed", f"{paper.external_id}: {paper.ingest_error}", severity="warn"
+                    )
+                    return
+                status, records, error, job_steps = await run_paper_agent(
+                    state, context, paper, fetch_sem
                 )
                 result = paper.to_result(
-                    PaperStatus.FAILED,
-                    stop_reason="ingest_error",
-                    error=paper.ingest_error,
+                    PaperStatus(status),
+                    stop_reason=None if status == PaperStatus.ACCEPTED.value else error,
+                    records=records,
+                    error=error,
                 )
-                state.result.papers.append(result)
+                async with lock:
+                    state.job_step_count = job_steps
+                    state.result.papers.append(result)
                 await asyncio.to_thread(persistence.write_paper_row, run_id, result)
-                await state.emitter.emit(
-                    "ingest", "failed", f"{paper.external_id}: {paper.ingest_error}", severity="warn"
+                log.info(
+                    "paper done external_id=%s status=%s records=%d error=%s",
+                    paper.external_id,
+                    status,
+                    len(records or []),
+                    error,
                 )
-                continue
-            status, records, error, job_steps = await run_paper_agent(
-                state, context, paper, fetch_sem
-            )
-            state.job_step_count = job_steps
-            result = paper.to_result(
-                PaperStatus(status),
-                stop_reason=None if status == PaperStatus.ACCEPTED.value else error,
-                records=records,
-                error=error,
-            )
-            state.result.papers.append(result)
-            await asyncio.to_thread(persistence.write_paper_row, run_id, result)
-            log.info(
-                "paper done external_id=%s status=%s records=%d error=%s",
-                paper.external_id,
-                status,
-                len(records or []),
-                error,
-            )
-            await state.emitter.emit(
-                "paper",
-                "done",
-                f"{paper.external_id}: {status} ({len(records or [])} records)",
-                paper_id=paper.external_id,
-            )
+                await state.emitter.emit(
+                    "paper",
+                    "done",
+                    f"{paper.external_id}: {status} ({len(records or [])} records)",
+                    paper_id=paper.external_id,
+                )
+
+        await asyncio.gather(*(_run_one_paper(p) for p in state.papers), return_exceptions=True)
 
         if state.cancelled:
             raise _Cancelled()

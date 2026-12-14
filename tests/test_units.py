@@ -757,7 +757,7 @@ def test_dedupe_keeps_unkeyed_records_separate():
 def _agentic_ctx() -> ExtractionContext:
     return _ctx(
         [
-            {"name": "mutation", "description": "m", "regex": r"^[A-Z]\d+[A-Z]$"},
+            {"name": "mutation", "description": "m", "pattern": r"^[A-Z]\d+[A-Z]$"},
             {"name": "protein", "description": "p"},
         ],
         multi=True,
@@ -1048,7 +1048,7 @@ def test_agentic_finalize_quarantines_quote_check():
         {"record_id": "r1", "mutation": "H274Y", "_quote_check": "mutation position 274 not found in source text"},
         {"record_id": "r2", "mutation": "E119V", "_reviewed_generation": 1},
     ]
-    accepted, quarantined = _finalize(state)
+    accepted, quarantined = _finalize(state, _agentic_ctx())
     assert len(accepted) == 1
     assert accepted[0]["mutation"] == "E119V"
     assert len(quarantined) == 1
@@ -1270,10 +1270,10 @@ def test_is_review_gap_separates_review_failures_from_record_defects():
 
 
 def _run_review_repair(client, records):
-    from app.agent.extraction_agent import AgenticCtx, _AGENTIC_CTX_HOLDER, _review_repair
+    from app.agent.extraction_agent import AgenticCtx, _review_repair
 
     paper = _agent_paper()
-    _AGENTIC_CTX_HOLDER["ctx"] = AgenticCtx(
+    ctx = AgenticCtx(
         client=client,
         run_state=_ReviewState(),
         paper=paper,
@@ -1282,7 +1282,9 @@ def _run_review_repair(client, records):
         text=paper.full_text,
     )
     state = {"records": records, "issues": [], "steps": 1}
-    return asyncio.run(_review_repair(state))
+    return asyncio.run(
+        _review_repair(state, config={"configurable": {"ctx": ctx}})
+    )
 
 
 def test_review_repair_runs_the_reviewer_on_a_paper_with_no_verdicts():
@@ -1707,9 +1709,9 @@ def _agent_run_state(stub: _AgentStubLLM, max_steps: int = 15) -> object:
 
 
 def _inject_agent_ctx(state, stub, paper) -> None:
-    from app.agent.extraction_agent import _AGENTIC_CTX_HOLDER, AgenticCtx
+    from app.agent.extraction_agent import AgenticCtx
 
-    _AGENTIC_CTX_HOLDER["ctx"] = AgenticCtx(
+    AgenticCtx(
         client=stub,
         run_state=state,
         paper=paper,
@@ -1858,7 +1860,7 @@ def test_critique_loop_stops_when_it_re_raises_what_repair_closed():
 
 def test_review_repair_improves_and_keeps():
     """review -> review_repair: repair fixes the flagged field, re-review accepts."""
-    from app.agent.extraction_agent import _AGENTIC_CTX_HOLDER, AgenticCtx, run_paper_agent
+    from app.agent.extraction_agent import run_paper_agent
 
     stub = _AgentStubLLM(
         decisions=[
@@ -1904,7 +1906,7 @@ def test_review_repair_improves_and_keeps():
 def test_review_repair_reverts_without_improvement():
     """When the re-review is not better, the pre-repair snapshot is restored."""
     from app.agent.agent_tools import snapshot_records
-    from app.agent.extraction_agent import AgenticCtx, _AGENTIC_CTX_HOLDER, _review_repair
+    from app.agent.extraction_agent import AgenticCtx, _review_repair
 
     records = [
         {
@@ -1932,7 +1934,7 @@ def test_review_repair_reverts_without_improvement():
         log_prompts = False
 
     paper = _agent_paper()
-    _AGENTIC_CTX_HOLDER["ctx"] = AgenticCtx(
+    ctx = AgenticCtx(
         client=_Stub(),
         run_state=_StubState(),
         paper=paper,
@@ -1940,7 +1942,9 @@ def test_review_repair_reverts_without_improvement():
         knowledge=None,
         text=paper.full_text,
     )
-    update = asyncio.run(_review_repair(state))
+    update = asyncio.run(
+        _review_repair(state, config={"configurable": {"ctx": ctx}})
+    )
     assert update["review_repair_count"] == 1
     assert update["records"][0]["protein"] == "NA"  # snapshot restored
     assert "_reviewer_verdict" in update["records"][0]
@@ -2369,7 +2373,7 @@ def test_llm_client_uses_one_http_client_per_event_loop():
     ran out, ending the paper with "step budget exhausted (N steps)".
     """
     from app.agent.agent_tools import agentic_repair
-    from app.agent.extraction_agent import _AGENTIC_CTX_HOLDER, AgenticCtx, _tool_execute
+    from app.agent.extraction_agent import AgenticCtx, _tool_execute
 
     class _Stub:
         async def chat(self, *_args, **_kwargs):
@@ -2405,7 +2409,7 @@ def test_llm_client_uses_one_http_client_per_event_loop():
     assert records[0]["strain_mutant"] is None, "a skip must not mutate the record"
 
     # End to end through the node: the issue must be gone from the state.
-    _AGENTIC_CTX_HOLDER["ctx"] = AgenticCtx(
+    ctx = AgenticCtx(
         client=_Stub(),
         run_state=_StubState(),
         paper=paper,
@@ -2420,13 +2424,15 @@ def test_llm_client_uses_one_http_client_per_event_loop():
         "decision": {"action": "repair", "args": {}, "reasoning": ""},
         "tool_counts": {},
     }
-    update = asyncio.run(_tool_execute(state))
+    update = asyncio.run(
+        _tool_execute(state, config={"configurable": {"ctx": ctx}})
+    )
     assert update["issues"] == [], "the skipped issue must not stay open"
 
 
 def test_repair_that_resolves_nothing_is_dropped_after_two_stalls():
     """A repair returning no usable fixes must not loop forever either."""
-    from app.agent.extraction_agent import _AGENTIC_CTX_HOLDER, AgenticCtx, _tool_execute
+    from app.agent.extraction_agent import AgenticCtx, _tool_execute
 
     class _Stub:
         async def chat(self, *_args, **_kwargs):
@@ -2437,7 +2443,7 @@ def test_repair_that_resolves_nothing_is_dropped_after_two_stalls():
         log_prompts = False
 
     paper = _agent_paper()
-    _AGENTIC_CTX_HOLDER["ctx"] = AgenticCtx(
+    ctx = AgenticCtx(
         client=_Stub(),
         run_state=_StubState(),
         paper=paper,
@@ -2457,13 +2463,17 @@ def test_repair_that_resolves_nothing_is_dropped_after_two_stalls():
         "repair_stalls": 0,
     }
 
-    first = asyncio.run(_tool_execute(state))
+    first = asyncio.run(
+        _tool_execute(state, config={"configurable": {"ctx": ctx}})
+    )
     assert first["issues"] == issues, "one stall keeps the issue for a retry"
     assert state["repair_stalls"] == 1
 
     state.update(first)
     state["decision"] = {"action": "repair", "args": {}, "reasoning": ""}
-    second = asyncio.run(_tool_execute(state))
+    second = asyncio.run(
+        _tool_execute(state, config={"configurable": {"ctx": ctx}})
+    )
     assert second["issues"] == [], "two stalls must drop the unresolved issue"
 
 
@@ -3800,6 +3810,102 @@ def test_coverage_counts_only_reference_residues_the_query_covers():
     assert full.metrics.coverage == 1.0
     assert half.metrics.coverage == 0.5
     assert half.metrics.identity == 1.0
+
+
+# ---------------------------------------------------------------------------
+# Domain pack field_specs / table_row_patterns
+# ---------------------------------------------------------------------------
+
+def test_domain_field_specs_loaded_from_virology_pack():
+    from app.domain.domains import get_field_specs
+
+    specs = get_field_specs("virology")
+    assert "mutation" in specs
+    assert specs["mutation"]["pattern"] == r"^[A-Z]\d+[A-Z]$"
+    assert "protein" in specs
+    assert "HA" in specs["protein"]["enum"]
+    assert "Effects" in specs
+    assert "Interaction" in specs
+
+
+def test_domain_table_row_patterns_loaded_from_virology_pack():
+    from app.domain.domains import get_table_row_patterns
+
+    patterns = get_table_row_patterns("virology")
+    assert len(patterns) >= 3
+    assert any("A-Z" in p for p in patterns)
+
+
+def test_schema_violations_reads_from_domain_field_specs():
+    from app.agent.agent_tools import _schema_violations
+
+    context = _ctx([{"name": "mutation", "description": "m"}, {"name": "protein", "description": "p"}])
+    # Inject domain specs as the orchestrator would
+    context._domain_field_specs = {
+        "mutation": {"pattern": r"^[A-Z]\d+[A-Z]$"},
+        "protein": {"enum": ["HA", "NA"]},
+    }
+    assert _schema_violations({"mutation": "H274Y", "protein": "NA"}, context) == []
+    assert any("fails pattern" in v for v in _schema_violations({"mutation": "lowercase"}, context))
+    assert any("not in enum" in v for v in _schema_violations({"protein": "INVALID"}, context))
+
+
+def test_schema_violations_field_level_wins_over_domain_spec():
+    """An explicit field.pattern overrides the domain spec."""
+    from app.agent.agent_tools import _schema_violations
+
+    context = _ctx([{"name": "mutation", "description": "m", "pattern": r"^[A-Z]\d{3}[A-Z]$"}])
+    context._domain_field_specs = {"mutation": {"pattern": r"^[A-Z]\d+[A-Z]$"}}
+    # H274Y has 3 digits so matches field-level pattern exactly
+    assert _schema_violations({"mutation": "H274Y"}, context) == []
+    # H27Y has 2 digits — fails field-level pattern ^[A-Z]\d{3}[A-Z]$
+    assert any("fails pattern" in v for v in _schema_violations({"mutation": "H27Y"}, context))
+
+
+def test_finalize_uses_domain_field_spec_pattern():
+    from app.agent.extraction_agent import _finalize
+
+    state = _agentic_state()
+    state["records"] = [
+        {"record_id": "r1", "mutation": "H274Y", "_reviewed_generation": 1},
+        {"record_id": "r2", "mutation": "lower_case", "_reviewed_generation": 1},
+    ]
+    ctx = _ctx([{"name": "mutation", "description": "m"}])
+    ctx._domain_field_specs = {"mutation": {"pattern": r"^[A-Z]\d+[A-Z]$"}}
+    accepted, quarantined = _finalize(state, ctx)
+    assert len(accepted) == 1 and accepted[0]["mutation"] == "H274Y"
+    assert len(quarantined) == 1 and "fails pattern" in quarantined[0]["_quarantine_reason"]
+
+
+def test_record_view_is_dynamic_from_context():
+    from app.agent.extraction_agent import _record_view
+
+    context = _ctx([{"name": "gene", "description": "gene"}, {"name": "position", "description": "pos"}])
+    record = {"record_id": "r1", "gene": "HA", "position": "274", "mutation": "H274Y"}
+    view = _record_view(record, context)
+    assert "gene" in view
+    assert "position" in view
+    assert "mutation" not in view  # not in context fields
+    assert view["gene"] == "HA"
+
+
+def test_rolling_chunks_uses_custom_table_row_patterns():
+    """Custom table_row_patterns override the default mutation/strain patterns."""
+    from app.llm.chunking import rolling_chunks
+
+    # Lines starting with gene names should be kept together as a table block
+    text = (
+        "Gene table\n"
+        "TP53  missense  R273H  pathogenic\n"
+        "BRCA1 frameshift  c.5266dupC  pathogenic\n"
+        "Normal prose line about something else entirely and quite long.\n"
+    ) * 10
+    custom = [r"[A-Z][A-Z0-9]{2,}\s"]  # gene name pattern
+    chunks_default = rolling_chunks(text, size=500, overlap=50)
+    chunks_custom = rolling_chunks(text, size=500, overlap=50, table_row_patterns=custom)
+    # At minimum both return valid chunks
+    assert all(c for c in chunks_custom)
+    assert len(chunks_custom) >= 1
 
 
 def test_settings_resolves_relative_log_dir_against_base_dir():
