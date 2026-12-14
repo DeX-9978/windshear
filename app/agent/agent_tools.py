@@ -12,6 +12,7 @@ Deterministic helpers: _identity_key (composite identity), _quote_supported
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import unicodedata
@@ -24,22 +25,8 @@ from app.pipeline.state import RunState
 
 log = get_logger("agent.agent_tools")
 
-MUTATION_RE = re.compile(r"^[A-Z]\d+[A-Z]$")
-
-
 def _preview(value: object, limit: int = 120) -> str:
     return log_preview(value, limit)
-
-PROTEIN_ENUM = ("HA", "NA", "M1", "M2", "NS1", "NS2", "NP", "PA", "PB1", "PB2")
-EFFECTS_ENUM = (
-    "Antigenic Drift",
-    "Virulence",
-    "Host Specificity Shift",
-    "Mild Drug Resistance",
-    "Strong Drug Resistance",
-    "Other",
-)
-INTERACTION_ENUM = ("none", "antibody", "hostProtein", "drug", "nucleic_acids", "other")
 
 
 def _identity_parts(record: dict, identity_fields: list[str]) -> list[str]:
@@ -135,26 +122,21 @@ def _quote_supported(quote: str, text: str) -> bool:
 
 
 def _schema_violations(record: dict, context: ExtractionContext) -> list[str]:
-    """Deterministic schema checks: context field patterns + known enums."""
+    """Deterministic schema checks using per-field pattern/enum from context and domain pack."""
     violations: list[str] = []
+    domain_specs: dict[str, dict] = getattr(context, "_domain_field_specs", {}) or {}
     for field in context.fields:
-        pattern = getattr(field, "pattern", None)
         value = record.get(field.name)
+        pattern = field.pattern or domain_specs.get(field.name, {}).get("pattern")
         if pattern and isinstance(value, str) and value.strip():
             try:
                 if not re.fullmatch(pattern, value.strip()):
                     violations.append(f"{field.name} {value!r} fails pattern {pattern}")
             except re.error:
                 pass
-    protein = record.get("protein")
-    if isinstance(protein, str) and protein.strip() and protein.strip() not in PROTEIN_ENUM:
-        violations.append(f"protein {protein!r} not in enum")
-    effects = record.get("Effects")
-    if isinstance(effects, str) and effects.strip() and effects.strip() not in EFFECTS_ENUM:
-        violations.append(f"Effects {effects!r} not in enum")
-    interaction = record.get("Interaction")
-    if isinstance(interaction, str) and interaction.strip() and interaction.strip() not in INTERACTION_ENUM:
-        violations.append(f"Interaction {interaction!r} not in enum")
+        enum = field.enum or domain_specs.get(field.name, {}).get("enum")
+        if enum and isinstance(value, str) and value.strip() and value.strip() not in enum:
+            violations.append(f"{field.name} {value!r} not in enum")
     return violations
 
 
@@ -327,9 +309,11 @@ async def agentic_extract(
     from app.config import settings
     from app.llm.chunking import rolling_chunks
 
-    chunks = rolling_chunks(text, settings.extraction_chunk_size, settings.extraction_chunk_overlap)
-    all_records: list[dict] = []
-    for index, chunk in enumerate(chunks):
+    bounded_text = text[:settings.extraction_text_limit] if settings.extraction_text_limit else text
+    table_row_patterns = getattr(context, "_table_row_patterns", None) or None
+    chunks = rolling_chunks(bounded_text, settings.extraction_chunk_size, settings.extraction_chunk_overlap, table_row_patterns=table_row_patterns)
+
+    async def _extract_chunk(index: int, chunk: str) -> list[dict]:
         system = prompts.AGENTIC_EXTRACT_SYSTEM
         user = prompts.agentic_extract_user(context, knowledge, chunk, paper.title or "")
         raw = await client.chat(
@@ -344,15 +328,24 @@ async def agentic_extract(
         records = _parse_records(raw)
         for record in records:
             record["_chunk_index"] = index
-        all_records.extend(records)
+            for violation in _schema_violations(record, context):
+                log.warning(
+                    "schema violation at extract chunk=%d paper=%s: %s",
+                    index,
+                    paper.external_id,
+                    violation,
+                )
         log.info(
-            "agentic extract chunk=%d/%d records=%d total=%d paper=%s",
+            "agentic extract chunk=%d/%d records=%d paper=%s",
             index + 1,
             len(chunks),
             len(records),
-            len(all_records),
             paper.external_id,
         )
+        return records
+
+    chunk_results = await asyncio.gather(*[_extract_chunk(i, c) for i, c in enumerate(chunks)])
+    all_records: list[dict] = [r for chunk_records in chunk_results for r in chunk_records]
     derived = derive.apply_post_processors(all_records, context, overwrite=True)
     if derived:
         log.info("agentic extract derived %d field value(s) by rule paper=%s", derived, paper.external_id)
@@ -483,7 +476,10 @@ async def agentic_repair(
     return resolved, summary
 
 
-_DUPLICATE_OF = re.compile(r"duplicate of (r[0-9]+)", re.IGNORECASE)
+_DUPLICATE_OF = re.compile(
+    r"(?:duplicate(?:s)?\s+of|same\s+as|see|copy\s+of|duplicates)\s+(r[0-9]+)",
+    re.IGNORECASE,
+)
 
 
 def _keep_duplicate_data(record: dict, issue: dict, by_id: dict) -> None:

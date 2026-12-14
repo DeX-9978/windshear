@@ -24,6 +24,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from typing_extensions import TypedDict
 
@@ -36,7 +37,9 @@ from app.logging_setup import get_logger, log_preview
 
 log = get_logger("agent.extraction_agent")
 
-MUTATION_RE = re.compile(r"^[A-Z]\d+[A-Z]$")
+# Matches a single amino-acid substitution (e.g. H274Y). Used in quote-check
+# to decide whether to look for the position number or the full string.
+_AA_SUBSTITUTION_RE = re.compile(r"^[A-Z]\d+[A-Z]$")
 
 # step_type values written to the agent_steps table / emitter events.
 _STEP_DECIDE = "decide"
@@ -104,29 +107,19 @@ class AgenticCtx:
 # --------------------------------------------------------------------------- helpers
 
 
-def _record_view(record: dict) -> dict:
-    """Compact per-record view for the LLM state dump."""
+_LONG_FIELD_NAMES = frozenset({"Comments", "Evidence", "Evidence_Text", "Notes", "Summary"})
+
+
+def _record_view(record: dict, context: ExtractionContext) -> dict:
+    """Compact per-record view for the LLM state dump, built from context fields."""
     def trunc(value: Any, limit: int) -> str:
         text = "" if value is None else str(value)
         return text if len(text) <= limit else text[:limit] + "..."
 
-    view = {
-        "record_id": record.get("record_id"),
-        "mutation": trunc(record.get("mutation"), 60),
-        "protein": trunc(record.get("protein"), 60),
-        "Subtype": trunc(record.get("Subtype"), 60),
-        "Host": trunc(record.get("Host"), 60),
-        "Neutral_AA": trunc(record.get("Neutral_AA"), 60),
-        "Negative_AA": trunc(record.get("Negative_AA"), 60),
-        "Effects": trunc(record.get("Effects"), 60),
-        "Interaction": trunc(record.get("Interaction"), 60),
-        "strain_neutral": trunc(record.get("strain_neutral"), 60),
-        "strain_mutant": trunc(record.get("strain_mutant"), 60),
-        "strain_neutral_year": trunc(record.get("strain_neutral_year"), 60),
-        "strain_mutant_year": trunc(record.get("strain_mutant_year"), 60),
-        "Comments": trunc(record.get("Comments"), 80),
-        "Evidence": trunc(record.get("Evidence"), 80),
-    }
+    view: dict = {"record_id": record.get("record_id")}
+    for field in context.fields:
+        limit = 80 if field.name in _LONG_FIELD_NAMES else 60
+        view[field.name] = trunc(record.get(field.name), limit)
     if record.get("_quarantine_reason"):
         view["quarantined"] = True
         if record.get("_reviewer_note"):
@@ -273,7 +266,7 @@ def _parse_decision(raw: str) -> dict | None:
     }
 
 
-def _view(state: AgenticGraphState, context: ExtractionContext, max_steps: int) -> dict:
+def _view(state: AgenticGraphState, context: ExtractionContext, max_steps: int, ctx: AgenticCtx) -> dict:
     records = state.get("records") or []
     issues = state.get("issues") or []
     tool_counts = state.get("tool_counts") or {}
@@ -281,7 +274,7 @@ def _view(state: AgenticGraphState, context: ExtractionContext, max_steps: int) 
         "steps_used": state.get("steps", 0),
         "max_steps": max_steps,
         "records_count": len(records),
-        "records": [_record_view(r) for r in records],
+        "records": [_record_view(r, context) for r in records],
         "open_issues": [
             {
                 "record_id": i.get("record_id"),
@@ -303,7 +296,7 @@ def _view(state: AgenticGraphState, context: ExtractionContext, max_steps: int) 
         "review_repair_count": state.get("review_repair_count", 0),
         "max_review_repair_count": state.get("max_review_repair_count", 2),
         "forced_review": state.get("forced_review", False),
-        "glossary_terms": len(_AGENTIC_CTX_HOLDER.get("ctx") and _AGENTIC_CTX_HOLDER["ctx"].glossary or {}),
+        "glossary_terms": len(ctx.glossary or {}),
     }
 
 
@@ -314,7 +307,7 @@ def _quote_check_records(records: list[dict], text: str) -> None:
         if not isinstance(mutation, str) or not mutation.strip():
             continue
         stripped = mutation.strip()
-        if MUTATION_RE.match(stripped):
+        if _AA_SUBSTITUTION_RE.match(stripped):
             position = re.search(r"\d+", stripped)
             if position and re.search(
                 rf"(?<!\d){re.escape(position.group(0))}(?!\d)", text
@@ -375,10 +368,11 @@ def _run_auto_checks(state: AgenticGraphState, context: ExtractionContext) -> No
     state["records"] = unique
 
 
-def _finalize(state: AgenticGraphState) -> tuple[list[dict], list[dict]]:
+def _finalize(state: AgenticGraphState, context: ExtractionContext) -> tuple[list[dict], list[dict]]:
     """Split records into accepted / quarantined with reasons."""
     records = state.get("records") or []
     generation = state.get("extraction_generation", 1)
+    domain_specs: dict[str, dict] = getattr(context, "_domain_field_specs", {}) or {}
     accepted: list[dict] = []
     quarantined: list[dict] = []
     for record in records:
@@ -402,13 +396,19 @@ def _finalize(state: AgenticGraphState) -> tuple[list[dict], list[dict]]:
             reasons.append(str(record["error"]))
         if record.get("_quote_check"):
             reasons.append(str(record["_quote_check"]))
-        mutation = record.get("mutation")
-        if isinstance(mutation, str) and mutation.strip() and not MUTATION_RE.match(
-            mutation.strip()
-        ):
-            reasons.append(
-                f"mutation {mutation.strip()!r} fails schema ^[A-Z]\\d+[A-Z]$"
-            )
+        for field in context.fields:
+            pattern = field.pattern or domain_specs.get(field.name, {}).get("pattern")
+            if not pattern:
+                continue
+            value = record.get(field.name)
+            if isinstance(value, str) and value.strip():
+                try:
+                    if not re.fullmatch(pattern, value.strip()):
+                        reasons.append(
+                            f"{field.name} {value.strip()!r} fails pattern {pattern}"
+                        )
+                except re.error:
+                    pass
         if reasons:
             record["_quarantine_reason"] = "; ".join(reasons)
             quarantined.append(record)
@@ -421,8 +421,8 @@ def _finalize(state: AgenticGraphState) -> tuple[list[dict], list[dict]]:
 # --------------------------------------------------------------------------- nodes
 
 
-async def _decide(state: AgenticGraphState) -> AgenticGraphState:
-    ctx: AgenticCtx = _AGENTIC_CTX_HOLDER["ctx"]
+async def _decide(state: AgenticGraphState, config: RunnableConfig) -> AgenticGraphState:
+    ctx: AgenticCtx = config["configurable"]["ctx"]
     run_state = ctx.run_state
     settings = run_state.settings
 
@@ -432,7 +432,7 @@ async def _decide(state: AgenticGraphState) -> AgenticGraphState:
         return {"halt": "budget", "decision": None}
 
     legal = _legal_actions(state)
-    view = _view(state, ctx.context, settings.agent_max_steps_per_paper)
+    view = _view(state, ctx.context, settings.agent_max_steps_per_paper, ctx)
     system = prompts.AGENTIC_DECIDE_SYSTEM
     user = prompts.agentic_decide_user(ctx.context, view, legal)
     started = time.perf_counter()
@@ -564,8 +564,8 @@ def route_after_decide(state: AgenticGraphState) -> str:
     return "tool_execute"
 
 
-async def _tool_execute(state: AgenticGraphState) -> AgenticGraphState:
-    ctx: AgenticCtx = _AGENTIC_CTX_HOLDER["ctx"]
+async def _tool_execute(state: AgenticGraphState, config: RunnableConfig) -> AgenticGraphState:
+    ctx: AgenticCtx = config["configurable"]["ctx"]
     decision = state.get("decision") or {}
     action = decision.get("action") or ""
     args = decision.get("args") or {}
@@ -809,14 +809,14 @@ async def _tool_execute(state: AgenticGraphState) -> AgenticGraphState:
     return update
 
 
-async def _review_repair(state: AgenticGraphState) -> AgenticGraphState:
+async def _review_repair(state: AgenticGraphState, config: RunnableConfig) -> AgenticGraphState:
     """One-shot review->repair->re-review round with revert on no improvement.
 
     The reviewer runs first. The repair issues are built from the verdicts it stamps,
     so a paper with no earlier verdicts still gets reviewed (previously the issue list
     was empty on a fresh paper, which skipped the only call that creates verdicts).
     """
-    ctx: AgenticCtx = _AGENTIC_CTX_HOLDER["ctx"]
+    ctx: AgenticCtx = config["configurable"]["ctx"]
     records = state.get("records") or []
     started = time.perf_counter()
 
@@ -987,11 +987,11 @@ async def _review_repair(state: AgenticGraphState) -> AgenticGraphState:
     return update
 
 
-async def _finalize_node(state: AgenticGraphState) -> AgenticGraphState:
-    ctx: AgenticCtx = _AGENTIC_CTX_HOLDER["ctx"]
+async def _finalize_node(state: AgenticGraphState, config: RunnableConfig) -> AgenticGraphState:
+    ctx: AgenticCtx = config["configurable"]["ctx"]
     records = state.get("records") or []
     _quote_check_records(records, ctx.text)
-    accepted, quarantined = _finalize(state)
+    accepted, quarantined = _finalize(state, ctx.context)
     halt = state.get("halt")
     if halt == "budget":
         finish_reason = (
@@ -1052,13 +1052,8 @@ async def _finalize_node(state: AgenticGraphState) -> AgenticGraphState:
 
 
 def _build_graph() -> Any:
-    holder: dict[str, AgenticCtx] = {}
-
-    async def _with_ctx(state: AgenticGraphState) -> AgenticGraphState:
-        return await _decide(state)
-
     graph = StateGraph(AgenticGraphState)
-    graph.add_node("decide", _with_ctx)
+    graph.add_node("decide", _decide)
     graph.add_node("tool_execute", _tool_execute)
     graph.add_node("review_repair", _review_repair)
     graph.add_node("finalize", _finalize_node)
@@ -1079,12 +1074,7 @@ def _build_graph() -> Any:
     graph.add_edge("review_repair", "decide")
     graph.add_edge("finalize", END)
 
-    app = graph.compile()
-    app._agentic_ctx = holder  # type: ignore[attr-defined]
-    return app
-
-
-_AGENTIC_CTX_HOLDER: dict[str, AgenticCtx] = {}
+    return graph.compile()
 
 
 async def _log_step(
@@ -1203,9 +1193,6 @@ async def run_paper_agent(
         glossary=glossary,
         glossary_field_names=glossary_field_names,
     )
-    graph._agentic_ctx["ctx"] = ctx  # type: ignore[attr-defined]
-    _AGENTIC_CTX_HOLDER["ctx"] = ctx
-
     max_steps = settings.agent_max_steps_per_paper
     log.info(
         "agentic start paper=%s chars=%d max_steps=%d",
@@ -1216,7 +1203,7 @@ async def run_paper_agent(
     try:
         final_state = await graph.ainvoke(
             initial,
-            config={"recursion_limit": max_steps * 2 + 10},
+            config={"configurable": {"ctx": ctx}, "recursion_limit": max_steps * 2 + 10},
         )
     except Exception as exc:  # noqa: BLE001 - fail soft per paper
         log.exception("agentic graph failed paper=%s: %s", paper.external_id, exc)

@@ -44,7 +44,7 @@ AGENTIC_ACTION_HELP = {
     ),
     "critique": (
         '"critique": a reviewer checks the current records against the source and returns structured\n'
-        "  issues (record_id, field, op=set/clear/delete/note, evidence). args: {}"
+        "  issues (record_id, field, op=set/clear/delete, evidence). args: {}"
     ),
     "repair": (
         '"repair": apply ALL open issues in ONE step — set (re-extract one field from the text),\n'
