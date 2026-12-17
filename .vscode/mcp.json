@@ -2,18 +2,18 @@
     "servers": {
       "extraction-mode": {
         "type": "stdio",
-        "command": "C:\\Users\\dineshd\\Documents\\2026\\AI-Pipeline\\windshear\\.venv\\Scripts\\python.exe",
+        "command": "${workspaceFolder}/.venv/Scripts/python.exe",
         "args": ["-m", "mcp_extraction"],
         "env": {
-          "PYTHONPATH": "C:\\Users\\dineshd\\Documents\\2026\\AI-Pipeline\\windshear"
+          "PYTHONPATH": "${workspaceFolder}"
         }
       },
       "alignment-mode": {
         "type": "stdio",
-        "command": "C:\\Users\\dineshd\\Documents\\2026\\AI-Pipeline\\windshear\\.venv\\Scripts\\python.exe",
-        "args": ["-m", "mcp_alignment"],
+        "command": "${workspaceFolder}/.venv/Scripts/python.exe",
+        "args": ["-m", "mcp_seq_alignment"],
         "env": {
-          "PYTHONPATH": "C:\\Users\\dineshd\\Documents\\2026\\AI-Pipeline\\windshear"
+          "PYTHONPATH": "${workspaceFolder}"
         }
       }
     }

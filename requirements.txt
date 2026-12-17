@@ -1,9 +1,6 @@
-fastapi
-uvicorn[standard]
 httpx
 pymupdf
 pydantic
 PyYAML
 langgraph
-python-multipart
 mcp[cli]>=1.0,<2

@@ -1,0 +1,187 @@
+name: virology_general
+
+# This is a catch-all pack for viruses not covered by the specialised packs
+# (influenza, flavivirus, coronavirus, HIV). It fires when the paper contains
+# virology-specific vocabulary but no specialist pack accumulates more trigger hits.
+# Triggers are intentionally broad; specialist packs will out-score this one for
+# their own vocabulary, so this only wins on generic/multi-pathogen papers.
+
+triggers:
+  - virus
+  - viral
+  - pathogen
+  - virology
+  - capsid
+  - envelope protein
+  - polymerase
+  - replication
+  - antiviral
+  - neutralization
+  - mutation
+  - substitution
+  - antibody
+  - mAb
+  - monoclonal
+  - serotype
+  - strain
+  - passage
+  - attenuation
+  - virulence
+  - plaque assay
+  - IC50
+  - neutralizing antibody
+  - ebola
+  - RSV
+  - rabies
+  - measles
+  - mumps
+  - hantavirus
+  - adenovirus
+  - herpesvirus
+  - cytomegalovirus
+  - CMV
+  - EBV
+  - HSV
+  - HPV
+  - parvovirus
+  - norovirus
+  - rotavirus
+  - enterovirus
+  - picornavirus
+  - alphavirus
+  - paramyxovirus
+  - filovirus
+  - arenavirus
+  - bunyavirus
+
+domain_knowledge: |
+  GENERAL VIROLOGY CONVENTIONS
+  - Viruses are described by their family/genus/species, host range, and genomic type
+    (ssRNA+, ssRNA-, dsRNA, ssDNA, dsDNA). Papers that compare mutations across different
+    viruses may use the same AA substitution notation for each.
+  - Protein-level variation is written [Ref-AA][Position][Mut-AA], e.g. G142D = glycine at
+    position 142 replaced by aspartate. Single-letter codes (ACDEFGHIKLMNPQRSTVWY) are
+    standard; normalize three-letter codes (Gly, Asp…) to single letters.
+  - Surface glycoproteins (G, F, HN, H, GP, E, S) mediate receptor binding and membrane
+    fusion and are the main targets of neutralizing antibodies.
+  - Replication enzymes (polymerases, proteases, helicases) are the main targets of
+    direct-acting antivirals.
+
+  COMMON VIRAL PROTEINS BY FAMILY (abbreviated)
+  - Paramyxoviridae (measles, RSV, mumps, parainfluenza, Nipah, Hendra):
+      F (fusion glycoprotein) — class I fusion protein; major neutralization target.
+      H or HN or G (attachment glycoprotein) — receptor binding; H in measles (CD46/CD150),
+        HN in mumps/parainfluenza (hemagglutinin-neuraminidase), G in RSV/NiV.
+      N (nucleoprotein), P (phosphoprotein), M (matrix), L (large polymerase).
+      RSV: RSV-A and RSV-B subtypes; F and G proteins targeted by palivizumab (mAb),
+        nirsevimab (mAb), and abrysvo/mRESVIA vaccines.
+  - Filoviridae (Ebola/EBOV, Marburg/MARV, Sudan/SUDV):
+      GP (glycoprotein): sole surface protein; receptor binding (NPC1 receptor in endosomes);
+        heavily glycosylated mucin-like domain; cleaved by cathepsins to 19 kDa GP1 + GP2.
+        Target of therapeutic antibodies (mAb114, ZMapp, REGN-EB3, Inmazeb).
+      NP, VP35, VP40 (matrix), VP30, VP24, L (polymerase).
+  - Herpesviridae (HSV-1/2, CMV, EBV, VZV, HHV-6/7/8):
+      Glycoproteins gB, gC, gD, gE, gH/gL complex mediate entry.
+      UL97 (CMV kinase): resistance mutations to ganciclovir — M460V/I, A594V, L595S, C607F.
+      UL54 (CMV polymerase): resistance — A987G, D413E, L501I/F, V812L, T700A.
+      Drug targets: thymidine kinase (TK) for acyclovir (HSV), terminase (pUL56) for
+        letermovir (CMV).
+  - Papillomaviridae (HPV):
+      E6 and E7 oncoproteins (host cell immortalization); L1 (major capsid; vaccine antigen),
+        L2 (minor capsid).
+      Phylogenetically grouped into alpha, beta, gamma HPVs. High-risk (HR-HPV): HPV-16, -18,
+        -31, -33, -45, -52, -58. Covered by 9-valent Gardasil (HPV-6/11/16/18/31/33/45/52/58).
+  - Caliciviridae (norovirus GI/GII, sapovirus):
+      VP1 (major capsid), VP2; P domain of VP1 (protruding, receptor binding, antibody target).
+      GII.4 is the dominant human norovirus genotype; antigenic variants emerge every 2–4 years.
+  - Reoviridae (rotavirus):
+      VP7 (outer-layer glycoprotein) + VP4 (spike protein): dual-typing system G (VP7) and
+        P (VP4) genotypes, e.g. G1P[8].
+
+  GENERAL ASSAY TYPES
+  - Plaque reduction neutralization test (PRNT): end-point titre for neutralizing antibodies.
+  - Microneutralization (MN), pseudovirus neutralization: high-throughput surrogates.
+  - Cytopathic effect (CPE) inhibition: antiviral IC50 in cell culture.
+  - Mouse or NHP lethality/morbidity: in-vivo evidence.
+  - Reverse genetics: recombinant virus system; constructs are engineered and not natural
+    isolates; find the parental strain designation.
+
+  EFFECT TYPES
+  - Antigenic variation / immune escape: reduced neutralization by reference sera or mAbs.
+  - Receptor binding: changes in affinity for the host cell receptor.
+  - Replication fitness: growth kinetics, plaque size, viral yield.
+  - Drug resistance: reduced antiviral sensitivity (fold-change IC50/EC50).
+  - Attenuation / virulence: altered pathogenicity in animal models.
+  - Protein stability or folding: structural consequences reported by biophysics.
+
+extraction_rules:
+  - >-
+    Species and genus context: at the start of extraction, identify the virus species and
+    family (e.g. RSV, family Paramyxoviridae). Record this in any free-text pathogen or
+    organism field. This context is needed to interpret protein names and positions correctly.
+  - >-
+    Protein naming: map long names and aliases to the canonical short form for the virus
+    family (e.g. "fusion glycoprotein" → F for paramyxoviruses; "glycoprotein" alone → GP
+    for filoviruses). Do not leave protein null; use the alias if no canonical short form
+    is known.
+  - >-
+    Position numbering: when no numbering scheme is stated, default to the reference
+    sequence for the strain/isolate described in the paper. Record the reference used in
+    the numbering field.
+  - >-
+    Parent vs mutant: when two strains or constructs are compared, the parental or
+    wild-type version is the reference (neutral) and the engineered mutant is the variant.
+    Recombinant constructs are not natural isolates; identify the natural parental strain.
+  - >-
+    Effect direction: in every record output the key effect_direction as exactly one of
+    negative, positive, neutral or unknown. negative = mutation harms the antiviral
+    activity under study or benefits the pathogen (e.g. drug resistance, immune escape,
+    increased virulence). positive = beneficial for the host response or restores
+    activity. neutral = tested and no significant effect. unknown = not stated.
+  - >-
+    Missing effects: if a paper reports a mutation without stating an effect, keep the
+    record with a null effect field rather than guessing. Assign effect_direction unknown.
+  - >-
+    Out-of-scope papers: if the paper is about a bacterium, parasite, or non-viral
+    pathogen, or has no protein-level sequence data, it is irrelevant to this domain.
+  - >-
+    Neutral_AA and Negative_AA are assigned by code from the mutation and effect_direction.
+    Do not raise issues about these fields.
+
+identity_roles:
+  - role: mutation
+    field_patterns: ['(?i)^mutations?$', '(?i)^substitutions?$']
+  - role: protein
+    field_patterns: ['(?i)^protein$', '(?i)^gene$']
+
+post_processors: [residue_pair_by_direction]
+
+glossary_roles:
+  - role: strain_neutral
+    field_patterns:
+      - '(?i)^strain_?neutral$'
+      - '(?i)^(wild_?type|background|parent(al)?|reference)_?strain$'
+  - role: subtype
+    field_patterns: ['(?i)^sub_?type$', '(?i)^serotype$', '(?i)^genotype$']
+  - role: numbering
+    field_patterns:
+      - '(?i)^numbering(_?scheme)?$'
+      - '(?i)^aa_?numbering$'
+      - '(?i)^position_?numbering$'
+
+field_roles:
+  mutation: ['(?i)^mutations?$', '(?i)^substitutions?$']
+  neutral_residue: ['(?i)^neutral_?aa$', '(?i)^(wt|wild_?type|reference|parent(al)?|neutral)_?(aa|residue)$']
+  negative_residue: ['(?i)^negative_?aa$', '(?i)^(mut|mutant|alternate|alt|variant)_?(aa|residue)$']
+
+field_specs:
+  - name: mutation
+    pattern: "^[A-Z]\\d+[A-Z]$"
+  - name: Effects
+    enum: [Antigenic Escape, Drug Resistance, Replication Fitness, Virulence,
+           Receptor Binding, Attenuation, Other]
+  - name: Interaction
+    enum: [none, antibody, hostProtein, drug, receptor, nucleic_acids, other]
+
+table_row_patterns:
+  - "^[A-Z]\\d{1,4}[A-Z]?\\b"

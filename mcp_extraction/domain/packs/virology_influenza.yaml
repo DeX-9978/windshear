@@ -1,0 +1,191 @@
+name: virology_influenza
+
+triggers:
+  - influenza
+  - flu
+  - H1N1
+  - H3N2
+  - H5N1
+  - H7N9
+  - hemagglutinin
+  - neuraminidase
+  - oseltamivir
+  - baloxavir
+  - tamiflu
+  - HAI
+  - HI assay
+  - antigenic drift
+  - reassortment
+  - PB2
+  - polymerase
+  - B/Victoria
+  - B/Yamagata
+  - pdm09
+
+domain_knowledge: |
+  TAXONOMY AND SUBTYPE CLASSIFICATION
+  - Influenza A is classified by two surface glycoproteins: hemagglutinin (HA, H1–H18) and
+    neuraminidase (NA, N1–N11). Subtypes are written A(H3N2), A(H1N1)pdm09, A(H5N1) etc.
+  - Influenza B has no subtypes but two antigenically distinct lineages: B/Victoria and
+    B/Yamagata. B/Yamagata has not been detected in circulation since March 2020.
+  - Influenza C and D do not cause human epidemics and are rarely the subject of mutation
+    studies; treat them as out-of-scope unless the paper is explicitly about C or D.
+  - Zoonotic swine-origin viruses infecting humans are labelled "variant" and suffixed with
+    a lowercase v (e.g. A(H3N2)v).
+
+  STRAIN NAMING
+  - WHO naming convention: type / host-of-origin (omitted for human) / geographic-origin /
+    strain-number / year-of-collection (HA/NA subtype for A).
+    Example: A/Perth/16/2009(H3N2), A/duck/Alberta/35/76(H7N4).
+  - The full designation is ONE isolate; never split it into separate fields.
+  - Recombinant (reverse-genetics) constructs are prefixed "rg" and are NOT the parental
+    strain; find the parental designation to use as the reference strain.
+
+  GENOME SEGMENTS AND PROTEINS
+  - Influenza A/B has eight RNA segments (numbered 1–8 by decreasing size):
+      Segment 1 → PB2  (polymerase basic 2)
+      Segment 2 → PB1  (polymerase basic 1); also encodes PB1-F2 from +1 ORF
+      Segment 3 → PA   (polymerase acidic); also encodes PA-X from frameshift
+      Segment 4 → HA   (hemagglutinin)
+      Segment 5 → NP   (nucleoprotein)
+      Segment 6 → NA   (neuraminidase)
+      Segment 7 → M1 and M2 (matrix proteins)
+      Segment 8 → NS1 and NS2/NEP (non-structural / nuclear export protein)
+  - Papers may refer to segments by number ("segment 4") or long name
+    ("hemagglutinin"); normalize to the canonical short form above.
+
+  AMINO ACID NUMBERING SCHEMES
+  - H3 numbering: the dominant standard for HA comparisons across all subtypes.
+    Positions are based on the A/Aichi/2/68(H3N2) HA sequence, which includes the
+    signal peptide offset. Most influenza HA papers use H3 numbering unless stated
+    otherwise; note it explicitly in the numbering field.
+  - Mature (H1) numbering: used in some H1N1 papers; starts after the signal peptide.
+  - H5 numbering: used for H5-clade papers; starts at the mature H5 sequence.
+  - NA numbering: N2 numbering is the standard; note when a paper uses N1 (which
+    shifts positions by one for key residues such as H275Y in N1 = H274Y in N2).
+  - If a paper specifies its own numbering scheme, record it in the numbering field.
+
+  HA ANTIGENIC SITES
+  - H3 HA: five antigenic sites A–E surround the receptor-binding pocket:
+      Site A: positions ~128, 142, 145, 156, 158–160, 163, 165, 193, 194
+      Site B: positions ~187, 189, 196–198
+      Site C: positions ~44, 273, 312
+      Site D: positions ~96, 126, 196, 355, 357
+      Site E: positions ~52–54, 273
+  - H1 HA: antigenic sites Sa, Sb, Ca1, Ca2, Cb, Pa around the receptor-binding site.
+  - Mutations in or near an antigenic site that change HI/neutralization titres are
+    antigenically relevant even when the paper does not use the word "antigenic".
+
+  DRUG CLASSES AND KEY RESISTANCE MUTATIONS
+  - Neuraminidase inhibitors (NAI): oseltamivir (Tamiflu), zanamivir, peramivir, laninamivir.
+      Key resistance: N1 H275Y (= H274Y in N2 numbering); NA E119V, R292K, N294S.
+  - Cap-dependent endonuclease inhibitor: baloxavir marboxil (Xofluza).
+      Key resistance: PA I38T/M/F/L; also PA/E23K in some strains.
+  - Adamantanes (M2 blockers): amantadine, rimantadine — resistance is now near-universal
+      in circulating H3N2 and H1N1pdm09; mutations at M2 positions 26, 27, 30, 31, 34.
+  - Drug resistance mutations should still be recorded with the protein (NA or PA or M2)
+    and the full mutation notation.
+
+  ASSAY TYPES AND EVIDENCE
+  - Hemagglutination inhibition (HI / HAI): standard for antigenic characterization; titre
+    units are HI units; a ≥4-fold (two-dilution) difference from reference = antigenically
+    distinct.
+  - Plaque reduction neutralization (PRNT), microneutralization (MN).
+  - Focus reduction neutralization test (FRNT) used for high-containment strains.
+  - Reverse-genetics (rg) systems: provide mechanistic evidence; note that rg viruses are
+    engineered constructs, not naturally occurring isolates.
+  - Animal models: ferret (gold standard for transmission), mouse, guinea pig; mark these
+    as in-vivo experimental evidence.
+
+  EFFECT TYPES
+  - Antigenic drift / immune escape: reduced HI or neutralization titre against reference
+    antisera or mAbs.
+  - Receptor binding: changes in affinity for α-2,3 (avian) or α-2,6 (human) sialic acid.
+  - Replication fitness: plaque size, growth kinetics, competitive replication assays.
+  - Transmissibility: droplet or airborne transmission in ferret models.
+  - Virulence: MLD50, weight loss, lethality in animal models.
+  - Drug resistance: reduced susceptibility measured as fold-change in IC50 or EC50.
+
+extraction_rules:
+  - >-
+    Strain naming: "A/Perth/16/2009(H3N2)" is ONE virus isolate. The fields are
+    type/location/strain-number/year(subtype). Do not split it; use the full
+    designation as the strain value.
+  - >-
+    Recombinant constructs: a virus labelled "rgA/Perth/16/2009 H275Y" or any "rg…"
+    prefix is an engineered variant. Do NOT return this as the reference strain.
+    Identify the parental pandemic or seasonal strain it was derived from and use that
+    as the reference (neutral) strain.
+  - >-
+    Parent vs mutant: when two viruses are compared (e.g. wild-type vs mutant, parental vs
+    engineered), the parent's strain is the reference for the neutral amino acid and the
+    mutant's strain is the reference for the substituted amino acid. If both share one
+    genetic background, report that background for both sides.
+  - >-
+    Protein aliases: map segment references ("segment 4", "gene segment 4") and long names
+    ("hemagglutinin", "neuraminidase", "polymerase basic 2") to the canonical short form
+    (HA, NA, PB1, PB2, PA, NP, M1, M2, NS1, NS2). Do not leave protein null.
+  - >-
+    NA H275Y vs H274Y: in N1-based papers the key oseltamivir resistance mutation is
+    written H275Y; in N2 numbering the equivalent position is H274Y. Record the mutation
+    exactly as the paper writes it and capture the numbering scheme in the numbering field.
+  - >-
+    Year in strain names: a year that appears inside a strain designation (e.g. /2009 in
+    A/Perth/16/2009) belongs to the strain, not to a separate year field, unless the
+    paper reports the isolation year as a standalone value.
+  - >-
+    Effect direction: in every record output the key effect_direction as exactly one of
+    negative, positive, neutral or unknown. negative = mutation harms activity or favours
+    pathogen (e.g. reduced HI titre, drug resistance, increased virulence). positive =
+    beneficial or restores activity. neutral = tested and found no effect. unknown =
+    direction not stated.
+  - >-
+    Mutations cited from other studies ("as previously reported [12]") are secondary
+    evidence. Keep them only when the goal asks for cited mutations; note provenance.
+  - >-
+    Neutral_AA and Negative_AA are assigned by code from the mutation and effect_direction.
+    Do not raise issues about these fields.
+
+identity_roles:
+  - role: mutation
+    field_patterns: ['(?i)^mutations?$', '(?i)^substitutions?$']
+  - role: protein
+    field_patterns: ['(?i)^protein$', '(?i)^gene$', '(?i)^segment$']
+  - role: subtype
+    field_patterns: ['(?i)^sub_?type$', '(?i)^serotype$']
+
+post_processors: [residue_pair_by_direction]
+
+glossary_roles:
+  - role: strain_neutral
+    field_patterns:
+      - '(?i)^strain_?neutral$'
+      - '(?i)^(wild_?type|background|parent(al)?|reference)_?strain$'
+  - role: subtype
+    field_patterns: ['(?i)^sub_?type$', '(?i)^serotype$']
+  - role: numbering
+    field_patterns:
+      - '(?i)^numbering(_?scheme)?$'
+      - '(?i)^aa_?numbering$'
+      - '(?i)^position_?numbering$'
+
+field_roles:
+  mutation: ['(?i)^mutations?$', '(?i)^substitutions?$']
+  neutral_residue: ['(?i)^neutral_?aa$', '(?i)^(wt|wild_?type|reference|parent(al)?|neutral)_?(aa|residue)$']
+  negative_residue: ['(?i)^negative_?aa$', '(?i)^(mut|mutant|alternate|alt|variant)_?(aa|residue)$']
+
+field_specs:
+  - name: mutation
+    pattern: "^[A-Z]\\d+[A-Z]$"
+  - name: protein
+    enum: [HA, NA, PB1, PB2, PA, NP, M1, M2, NS1, NS2, PB1-F2, PA-X]
+  - name: Effects
+    enum: [Antigenic Drift, Virulence, Receptor Binding, Drug Resistance, Transmissibility,
+           Replication Fitness, Host Specificity Shift, Other]
+  - name: Interaction
+    enum: [none, antibody, hostProtein, drug, receptor, nucleic_acids, other]
+
+table_row_patterns:
+  - "^[A-Z]\\d{1,4}[A-Z]?\\b"
+  - "A/[A-Z][a-z]+/\\d+/\\d{4}"
+  - "B/[A-Z][a-z]+/\\d+/\\d{4}"

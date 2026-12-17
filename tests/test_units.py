@@ -15,17 +15,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 os.environ.setdefault("LOG_DIR", tempfile.mkdtemp())
 
-from app.llm.parsers import parse_json_array, parse_json_lines, parse_json_object, parse_json_objects  # noqa: E402
-from app.llm.chunking import rolling_chunks  # noqa: E402
-from app.domain.domains import detect  # noqa: E402
-from app.models import (  # noqa: E402
+from mcp_extraction.llm.parsers import parse_json_array, parse_json_lines, parse_json_object, parse_json_objects  # noqa: E402
+from mcp_extraction.llm.chunking import rolling_chunks  # noqa: E402
+from mcp_extraction.domain.domains import detect  # noqa: E402
+from mcp_extraction.models import (  # noqa: E402
     DatasetCreate,
     ExtractionContext,
     ExtractionField,
     Paper,
 )
-from app.pipeline.events import EventEmitter  # noqa: E402
-from app.sources.pubmed import identifier_term  # noqa: E402
+from mcp_extraction.pipeline.events import EventEmitter  # noqa: E402
+from mcp_extraction.sources.pubmed import identifier_term  # noqa: E402
 
 
 def _ctx(fields: list[dict], multi: bool = True) -> ExtractionContext:
@@ -133,7 +133,7 @@ def test_parse_json_objects_nested_braces_not_double_counted():
 def test_agentic_parse_records_json_lines_round1_shape():
     """Regression: round-1 planB extract responses are JSON Lines; the old
     parser returned only the first object per chunk (73 -> 4 records)."""
-    from app.agent.agent_tools import _parse_records
+    from mcp_extraction.agent.agent_tools import _parse_records
 
     raw = (
         '{"mutation": "H274Y", "protein": "NA"}\n'
@@ -145,7 +145,7 @@ def test_agentic_parse_records_json_lines_round1_shape():
 
 
 def test_agentic_parse_records_wrapped_shape_still_works():
-    from app.agent.agent_tools import _parse_records
+    from mcp_extraction.agent.agent_tools import _parse_records
 
     assert _parse_records('{"records": [{"mutation": "H274Y"}]}') == [{"mutation": "H274Y"}]
     assert _parse_records('[{"mutation": "H274Y"}]') == [{"mutation": "H274Y"}]
@@ -204,7 +204,7 @@ def test_parse_articles_extracts_pmcid_and_doi():
     """Ids live in PubmedData, not inside Article; cited references must not leak."""
     import xml.etree.ElementTree as ET
 
-    from app.sources.pubmed import _parse_articles
+    from mcp_extraction.sources.pubmed import _parse_articles
 
     xml = """<PubmedArticleSet><PubmedArticle>
       <MedlineCitation><PMID>42589491</PMID>
@@ -232,7 +232,7 @@ def test_ranker_does_not_pad_when_nothing_selected():
     """A ranker that rejects every candidate must yield an empty selection."""
     import asyncio
 
-    from app.agent import ranker
+    from mcp_extraction.agent import ranker
 
     candidates = [
         Paper(external_id=f"pubmed:{i}", title=f"paper {i}", abstract="a")
@@ -268,7 +268,7 @@ def test_ranker_does_not_pad_when_nothing_selected():
 
 def test_pmc_abstract_only_detection():
     """Publisher-restricted PMC responses (front matter only) must be rejected."""
-    from app.fetcher import _is_abstract_only_pmc
+    from mcp_extraction.fetcher import _is_abstract_only_pmc
 
     restricted = (
         '<!DOCTYPE article PUBLIC "-//NLM//DTD JATS (Z39.96) Journal Publishing DTD//EN">'
@@ -441,15 +441,15 @@ def test_fetch_pdf_bytes_gives_up_after_retries(monkeypatch):
 
 
 def _paper_result(external_id: str, status):
-    from app.models import PaperResult
+    from mcp_extraction.models import PaperResult
 
     return PaperResult(external_id=external_id, status=status)
 
 
 def test_terminal_status_all_accepted_is_completed():
     """A clean run must stay COMPLETED with no error."""
-    from app.models import PaperStatus, RunStatus
-    from app.pipeline.orchestrator import _terminal_status
+    from mcp_extraction.models import PaperStatus, RunStatus
+    from mcp_extraction.pipeline.orchestrator import _terminal_status
 
     papers = [
         _paper_result("pubmed:1", PaperStatus.ACCEPTED),
@@ -462,8 +462,8 @@ def test_terminal_status_all_accepted_is_completed():
 
 def test_terminal_status_some_failed_is_partial():
     """Losing some papers must surface as PARTIAL with a non-null error."""
-    from app.models import PaperStatus, RunStatus
-    from app.pipeline.orchestrator import _terminal_status
+    from mcp_extraction.models import PaperStatus, RunStatus
+    from mcp_extraction.pipeline.orchestrator import _terminal_status
 
     papers = [
         _paper_result("pubmed:1", PaperStatus.ACCEPTED),
@@ -476,10 +476,43 @@ def test_terminal_status_some_failed_is_partial():
     assert "pubmed:2" in error
 
 
+def test_terminal_status_target_met_despite_pool_failures_is_completed():
+    """When target_n papers succeed, fetch failures in the pool are overhead, not partial."""
+    from mcp_extraction.models import PaperStatus, RunStatus
+    from mcp_extraction.pipeline.orchestrator import _terminal_status
+
+    papers = [
+        _paper_result("pubmed:1", PaperStatus.ACCEPTED),
+        _paper_result("pubmed:2", PaperStatus.ACCEPTED),
+        _paper_result("pubmed:3", PaperStatus.FAILED),
+        _paper_result("pubmed:4", PaperStatus.FAILED),
+    ]
+    # 2 succeeded, target was 2 → COMPLETED even though 2 failed
+    status, error = _terminal_status(papers, target_n=2)
+    assert status == RunStatus.COMPLETED
+    assert error is None
+
+
+def test_terminal_status_target_not_met_is_still_partial():
+    """When fewer papers succeed than the target, the run is still PARTIAL."""
+    from mcp_extraction.models import PaperStatus, RunStatus
+    from mcp_extraction.pipeline.orchestrator import _terminal_status
+
+    papers = [
+        _paper_result("pubmed:1", PaperStatus.ACCEPTED),
+        _paper_result("pubmed:2", PaperStatus.FAILED),
+        _paper_result("pubmed:3", PaperStatus.FAILED),
+    ]
+    # 1 succeeded, target was 3 → PARTIAL
+    status, error = _terminal_status(papers, target_n=3)
+    assert status == RunStatus.PARTIAL
+    assert error is not None
+
+
 def test_terminal_status_all_failed_is_failed():
     """A run where every paper failed must never report success."""
-    from app.models import PaperStatus, RunStatus
-    from app.pipeline.orchestrator import _terminal_status
+    from mcp_extraction.models import PaperStatus, RunStatus
+    from mcp_extraction.pipeline.orchestrator import _terminal_status
 
     papers = [_paper_result("pubmed:18625765", PaperStatus.FAILED)]
     status, error = _terminal_status(papers)
@@ -490,16 +523,16 @@ def test_terminal_status_all_failed_is_failed():
 
 def test_terminal_status_no_papers_is_completed():
     """An empty paper list is not a failure by itself (e.g. cancelled mid-flight)."""
-    from app.models import RunStatus
-    from app.pipeline.orchestrator import _terminal_status
+    from mcp_extraction.models import RunStatus
+    from mcp_extraction.pipeline.orchestrator import _terminal_status
 
     assert _terminal_status([]) == (RunStatus.COMPLETED, None)
 
 
 def test_failure_summary_truncates_long_lists():
     """The error string must stay readable when many papers fail."""
-    from app.models import PaperStatus
-    from app.pipeline.orchestrator import _failure_summary
+    from mcp_extraction.models import PaperStatus
+    from mcp_extraction.pipeline.orchestrator import _failure_summary
 
     papers = [
         _paper_result(f"pubmed:{i}", PaperStatus.FAILED) for i in range(9)
@@ -511,8 +544,8 @@ def test_failure_summary_truncates_long_lists():
 
 def test_all_fetches_failed_is_raised_when_nothing_fetched():
     """The fetch stage must raise instead of silently yielding zero papers."""
-    from app.models import PaperStatus
-    from app.pipeline.orchestrator import AllFetchesFailed, _terminal_status
+    from mcp_extraction.models import PaperStatus
+    from mcp_extraction.pipeline.orchestrator import AllFetchesFailed, _terminal_status
 
     # Mirrors what _prepare_query_papers records before raising.
     papers = [_paper_result("pubmed:18625765", PaperStatus.FAILED)]
@@ -524,7 +557,7 @@ def test_all_fetches_failed_is_raised_when_nothing_fetched():
 
 def test_update_run_row_persists_total_failed():
     """total_failed must be in the update whitelist, not silently dropped."""
-    from app.pipeline import filestore, persistence
+    from mcp_extraction.pipeline import filestore, persistence
 
     root = Path(tempfile.mkdtemp())
     original = filestore.output_root
@@ -544,7 +577,7 @@ def test_update_run_row_persists_total_failed():
 
 
 def test_filestore_tsv_escape_roundtrip():
-    from app.pipeline import filestore
+    from mcp_extraction.pipeline import filestore
 
     for raw in ["plain", "with\ttab", "with\nnewline", "back\\slash", ""]:
         escaped = filestore.escape_tsv(raw)
@@ -553,7 +586,7 @@ def test_filestore_tsv_escape_roundtrip():
 
 
 def test_filestore_jsonl_line_numbers_are_event_ids():
-    from app.pipeline import filestore, persistence
+    from mcp_extraction.pipeline import filestore, persistence
 
     root = Path(tempfile.mkdtemp())
     original = filestore.output_root
@@ -591,7 +624,7 @@ def test_filestore_jsonl_line_numbers_are_event_ids():
 
 
 def test_filestore_run_json_create_update_list():
-    from app.pipeline import filestore, persistence
+    from mcp_extraction.pipeline import filestore, persistence
 
     root = Path(tempfile.mkdtemp())
     original = filestore.output_root
@@ -623,8 +656,8 @@ def test_filestore_run_json_create_update_list():
 
 
 def test_filestore_zip_and_read_run_file():
-    from app.models import PaperResult, PaperStatus
-    from app.pipeline import filestore, persistence
+    from mcp_extraction.models import PaperResult, PaperStatus
+    from mcp_extraction.pipeline import filestore, persistence
 
     root = Path(tempfile.mkdtemp())
     original = filestore.output_root
@@ -661,7 +694,7 @@ def test_filestore_zip_and_read_run_file():
 
 
 def test_filestore_dataset_roundtrip():
-    from app.pipeline import dataset_store, filestore
+    from mcp_extraction.pipeline import dataset_store, filestore
 
     root = Path(tempfile.mkdtemp())
     original = filestore.output_root
@@ -705,7 +738,7 @@ def test_filestore_dataset_roundtrip():
 
 def test_dedupe_merges_null_fields_from_duplicate():
     """A re-reported record must fill nulls on the existing record, not be dropped."""
-    from app.agent.extraction_agent import _run_auto_checks
+    from mcp_extraction.agent.extraction_agent import _run_auto_checks
 
     state = _agentic_state()
     state["records"] = [
@@ -721,7 +754,7 @@ def test_dedupe_merges_null_fields_from_duplicate():
     assert h274y["subtype"] == "H1N1"  # existing non-null values are kept
 
 def test_dedupe_merges_case_insensitive_identity():
-    from app.agent.extraction_agent import _run_auto_checks
+    from mcp_extraction.agent.extraction_agent import _run_auto_checks
 
     state = _agentic_state()
     state["records"] = [
@@ -736,7 +769,7 @@ def test_dedupe_merges_case_insensitive_identity():
 def test_dedupe_keeps_unkeyed_records_separate():
     """Records without an identity value cannot be matched unambiguously, so
     they are never merged — merging into the wrong instance would corrupt data."""
-    from app.agent.extraction_agent import _run_auto_checks
+    from mcp_extraction.agent.extraction_agent import _run_auto_checks
 
     state = _agentic_state()
     state["records"] = [
@@ -775,7 +808,7 @@ def _strain_ctx(**extra) -> ExtractionContext:
 
 
 def _dedupe(records: list[dict], context: ExtractionContext) -> list[dict]:
-    from app.agent.extraction_agent import _run_auto_checks
+    from mcp_extraction.agent.extraction_agent import _run_auto_checks
 
     state = _agentic_state()
     state["records"] = records
@@ -857,7 +890,7 @@ def test_identity_key_partial_match_never_crosses_a_stated_part():
 def test_duplicate_delete_keeps_the_richer_copys_data():
     """Regression: a critique deleted seven strain-filled copies as duplicates of the
     seven empty ones. The survivor must inherit what the deleted copy knew."""
-    from app.agent.agent_tools import agentic_repair
+    from mcp_extraction.agent.agent_tools import agentic_repair
 
     records = [
         {"record_id": "r1", "mutation": "T127N", "strain_neutral": "A/chicken/Pakistan/UDL-01/2008",
@@ -882,7 +915,7 @@ def test_duplicate_delete_keeps_the_richer_copys_data():
 
 
 def test_non_duplicate_delete_does_not_move_data():
-    from app.agent.agent_tools import agentic_repair
+    from mcp_extraction.agent.agent_tools import agentic_repair
 
     records = [
         {"record_id": "r1", "mutation": "T129K", "strain_neutral": "A/x/1/2000"},
@@ -919,7 +952,7 @@ def test_identity_flag_resolves_like_an_explicit_list():
 
 
 def test_identity_explicit_list_wins_over_flags_and_pack():
-    from app.domain.domains import resolve_identity_fields
+    from mcp_extraction.domain.domains import resolve_identity_fields
 
     context = ExtractionContext(
         goal="g",
@@ -933,7 +966,7 @@ def test_identity_explicit_list_wins_over_flags_and_pack():
 
 
 def test_identity_pack_roles_match_the_virology_fields():
-    from app.domain.domains import resolve_identity_fields
+    from mcp_extraction.domain.domains import resolve_identity_fields
 
     # background_strain (strain_neutral) is currently commented out of identity_roles
     # in virology.yaml, so the pack key is mutation + protein + Subtype only.
@@ -941,13 +974,13 @@ def test_identity_pack_roles_match_the_virology_fields():
 
 
 def test_identity_falls_back_to_the_first_field_without_a_domain():
-    from app.domain.domains import resolve_identity_fields
+    from mcp_extraction.domain.domains import resolve_identity_fields
 
     assert resolve_identity_fields(_strain_ctx(), None) == (["mutation"], "default")
 
 
 def test_identity_resolution_warns_when_it_can_only_default():
-    from app.pipeline.orchestrator import _resolve_identity
+    from mcp_extraction.pipeline.orchestrator import _resolve_identity
 
     class _Emitter:
         def __init__(self):
@@ -970,7 +1003,7 @@ def test_identity_resolution_warns_when_it_can_only_default():
 
 
 def test_glossary_config_uses_patterns_declared_on_the_roles():
-    from app.domain.domains import get_glossary_config
+    from mcp_extraction.domain.domains import get_glossary_config
 
     roles, patterns = get_glossary_config("virology")
     assert roles == ["strain_neutral", "subtype", "numbering"]
@@ -982,7 +1015,7 @@ def test_glossary_config_uses_patterns_declared_on_the_roles():
 
 
 def test_glossary_config_falls_back_to_the_role_name_as_a_pattern(monkeypatch):
-    from app.domain import domains
+    from mcp_extraction.domain import domains
 
     pack = domains.DomainPack(name="x", triggers=[], knowledge="", glossary_roles=["subtype"])
     monkeypatch.setattr(domains, "load_packs", lambda: {"x": pack})
@@ -992,7 +1025,7 @@ def test_glossary_config_falls_back_to_the_role_name_as_a_pattern(monkeypatch):
 
 
 def test_glossary_field_names_cover_every_declared_role():
-    from app.agent.glossary import get_glossary_field_names
+    from mcp_extraction.agent.glossary import get_glossary_field_names
 
     # _strain_ctx has strain_neutral and Subtype but no numbering field, so
     # numbering is dropped for lack of a matching field — the other two survive.
@@ -1013,7 +1046,7 @@ def _agentic_state() -> dict:
 
 def test_agentic_auto_checks_drop_deleted():
     """Fix 5: records deleted via repair op=delete must not survive auto-checks."""
-    from app.agent.extraction_agent import _run_auto_checks
+    from mcp_extraction.agent.extraction_agent import _run_auto_checks
 
     state = _agentic_state()
     state["records"] = [
@@ -1027,7 +1060,7 @@ def test_agentic_auto_checks_drop_deleted():
 
 def test_agentic_auto_checks_dedupe_after_delete():
     """A deleted record must not block a same-identity replacement record."""
-    from app.agent.extraction_agent import _run_auto_checks
+    from mcp_extraction.agent.extraction_agent import _run_auto_checks
 
     state = _agentic_state()
     state["records"] = [
@@ -1041,7 +1074,7 @@ def test_agentic_auto_checks_dedupe_after_delete():
 
 def test_agentic_finalize_quarantines_quote_check():
     """Fix 4: a stamped _quote_check reason must quarantine the record."""
-    from app.agent.extraction_agent import _finalize
+    from mcp_extraction.agent.extraction_agent import _finalize
 
     state = _agentic_state()
     state["records"] = [
@@ -1057,7 +1090,7 @@ def test_agentic_finalize_quarantines_quote_check():
 
 def test_agentic_quote_check_position_semantics():
     """Fix 4: mutation-shaped values pass on position-in-text, not full string."""
-    from app.agent.extraction_agent import _quote_check_records
+    from mcp_extraction.agent.extraction_agent import _quote_check_records
 
     state = _agentic_state()
     state["records"] = [
@@ -1074,7 +1107,7 @@ def test_agentic_quote_check_position_semantics():
 
 def test_agentic_lookup_accepts_mode_key():
     """Fix 3: lookup must honor args {"mode": ...} as documented in the help text."""
-    from app.agent.agent_tools import agentic_lookup
+    from mcp_extraction.agent.agent_tools import agentic_lookup
 
     class _FakeState:
         run_id = "test-run"
@@ -1092,7 +1125,7 @@ def test_agentic_lookup_accepts_mode_key():
 
 def test_agentic_lookup_still_accepts_op_key():
     """Backward compat: the old {"op": ...} spelling keeps working."""
-    from app.agent.agent_tools import agentic_lookup
+    from mcp_extraction.agent.agent_tools import agentic_lookup
 
     class _FakeState:
         run_id = "test-run"
@@ -1106,14 +1139,14 @@ def test_agentic_lookup_still_accepts_op_key():
 def test_reviewer_parse_verdicts_empty_array_is_all_accept():
     """An empty verdicts array is prompt-compliant ("Omit records that are
     fine") and must parse to {} (all-accept default), not None (flag-all)."""
-    from app.agent.agent_tools import _parse_verdicts
+    from mcp_extraction.agent.agent_tools import _parse_verdicts
 
     assert _parse_verdicts('{"verdicts": []}') == {}
 
 
 def test_reviewer_parse_verdicts_unparseable_is_none():
     """A response with neither shape parses to {} (no verdicts applied)."""
-    from app.agent.agent_tools import _parse_verdicts
+    from mcp_extraction.agent.agent_tools import _parse_verdicts
 
     assert _parse_verdicts('{"unrelated": "shape"}') == {}
 
@@ -1121,7 +1154,7 @@ def test_reviewer_parse_verdicts_unparseable_is_none():
 def test_review_records_unparseable_batch_flags_all_without_crash():
     """Unparseable reviewer response → every record in the batch gets "flag"
     and the loop continues to the next batch (no AttributeError)."""
-    from app.agent.agent_tools import agentic_review
+    from mcp_extraction.agent.agent_tools import agentic_review
 
     class _FakeClient:
         async def chat(self, *_args, **_kwargs):
@@ -1148,7 +1181,7 @@ def test_review_records_unparseable_batch_flags_all_without_crash():
 
 def test_review_records_empty_verdicts_array_accepts_all():
     """Empty verdicts array (all records fine) → no records are stamped."""
-    from app.agent.agent_tools import agentic_review
+    from mcp_extraction.agent.agent_tools import agentic_review
 
     class _FakeClient:
         async def chat(self, *_args, **_kwargs):
@@ -1199,7 +1232,7 @@ def _review_records(count: int) -> list[dict]:
 
 
 def _run_review(client, records, batch_size=25) -> str:
-    from app.agent.agent_tools import agentic_review
+    from mcp_extraction.agent.agent_tools import agentic_review
 
     context = _ctx([{"name": "mutation", "description": "d"}])
     paper = Paper(external_id="pubmed:1", title="t", full_text="text")
@@ -1230,7 +1263,7 @@ def test_agentic_review_paginates_large_record_sets():
 
 
 def test_agentic_review_flags_records_not_covered_by_verdicts():
-    from app.agent.agent_tools import REVIEW_UNCOVERED_NOTE
+    from mcp_extraction.agent.agent_tools import REVIEW_UNCOVERED_NOTE
 
     records = _review_records(30)
     client = _ReviewClient([_review_verdicts([f"r{i}" for i in range(1, 11)])])
@@ -1261,7 +1294,7 @@ def test_agentic_review_empty_array_leaves_records_unstamped():
 
 
 def test_is_review_gap_separates_review_failures_from_record_defects():
-    from app.agent.agent_tools import is_review_gap
+    from mcp_extraction.agent.agent_tools import is_review_gap
 
     assert is_review_gap("not covered by any reviewer verdict")
     assert is_review_gap("reviewer response could not be parsed")
@@ -1270,7 +1303,7 @@ def test_is_review_gap_separates_review_failures_from_record_defects():
 
 
 def _run_review_repair(client, records):
-    from app.agent.extraction_agent import AgenticCtx, _review_repair
+    from mcp_extraction.agent.extraction_agent import AgenticCtx, _review_repair
 
     paper = _agent_paper()
     ctx = AgenticCtx(
@@ -1322,7 +1355,7 @@ def test_review_repair_does_not_try_to_repair_a_review_gap():
 # ---------------------------------------------------------------------------
 
 def test_route_after_decide_routing_table():
-    from app.agent.extraction_agent import route_after_decide
+    from mcp_extraction.agent.extraction_agent import route_after_decide
 
     assert route_after_decide({"halt": "budget"}) == "finalize"
     assert route_after_decide({"halt": "cancelled"}) == "__end__"
@@ -1372,7 +1405,7 @@ def test_route_after_decide_routing_table():
 
 
 def test_legal_actions_menu_rules():
-    from app.agent.extraction_agent import _legal_actions
+    from mcp_extraction.agent.extraction_agent import _legal_actions
 
     # extract only when there are no records yet
     assert "extract" in _legal_actions({"records": []})
@@ -1391,7 +1424,7 @@ def test_legal_actions_menu_rules():
 
 
 def test_parse_issues_drops_placeholder_and_unknown_fields():
-    from app.agent.agent_tools import _parse_issues
+    from mcp_extraction.agent.agent_tools import _parse_issues
 
     raw = json.dumps(
         {
@@ -1414,7 +1447,7 @@ def test_parse_issues_drops_placeholder_and_unknown_fields():
 
 
 def test_legal_actions_remove_critique_once_the_rounds_are_spent():
-    from app.agent.extraction_agent import _legal_actions
+    from mcp_extraction.agent.extraction_agent import _legal_actions
 
     base = {"records": [{"record_id": "r1"}], "max_critique_rounds": 2}
     assert "critique" in _legal_actions({**base, "critique_rounds": 1})
@@ -1438,7 +1471,7 @@ _AA_FIELDS = {"mutation": "mutation", "neutral_residue": "Neutral_AA", "negative
 
 
 def _derive(record: dict, overwrite: bool = True) -> dict:
-    from app.agent.derive import residue_pair_by_direction
+    from mcp_extraction.agent.derive import residue_pair_by_direction
 
     residue_pair_by_direction([record], _AA_FIELDS, overwrite)
     return record
@@ -1496,7 +1529,7 @@ def test_residue_pair_after_extraction_fills_cleared_fields_but_keeps_explicit_o
 
 
 def _aa_ctx() -> ExtractionContext:
-    from app.agent import derive
+    from mcp_extraction.agent import derive
 
     names = ["mutation", "protein", "Subtype", "Neutral_AA", "Negative_AA"]
     context = ExtractionContext(
@@ -1507,7 +1540,7 @@ def _aa_ctx() -> ExtractionContext:
 
 
 def test_post_processors_resolve_from_the_virology_pack_only():
-    from app.agent import derive
+    from mcp_extraction.agent import derive
 
     context = _aa_ctx()
     assert context._domain_post_processors == [
@@ -1521,8 +1554,8 @@ def test_post_processors_resolve_from_the_virology_pack_only():
 def test_filter_extraction_rules_drops_effect_direction_without_residue_fields():
     """The IC50-style run: no residue fields, so the residue-pair processor is
     unresolved and every effect_direction rule must be filtered out."""
-    from app.agent import derive
-    from app.domain.domains import get_extraction_rules
+    from mcp_extraction.agent import derive
+    from mcp_extraction.domain.domains import get_extraction_rules
 
     rules = get_extraction_rules("virology")
     assert any("effect_direction" in r.lower() for r in rules)
@@ -1539,8 +1572,8 @@ def test_filter_extraction_rules_drops_effect_direction_without_residue_fields()
 
 
 def test_filter_extraction_rules_keeps_effect_direction_with_residue_fields():
-    from app.agent import derive
-    from app.domain.domains import get_extraction_rules
+    from mcp_extraction.agent import derive
+    from mcp_extraction.domain.domains import get_extraction_rules
 
     rules = get_extraction_rules("virology")
     context = ExtractionContext(
@@ -1554,7 +1587,7 @@ def test_filter_extraction_rules_keeps_effect_direction_with_residue_fields():
 
 
 def test_filter_extraction_rules_passes_through_without_processors():
-    from app.agent import derive
+    from mcp_extraction.agent import derive
 
     rules = ["Always cite the sentence.", "effect_direction must be one of x/y."]
     # no resolved processors -> every known label is orphaned -> its rules drop
@@ -1565,7 +1598,7 @@ def test_filter_extraction_rules_passes_through_without_processors():
 def test_post_processors_resolve_renamed_residue_fields():
     """User-facing field names like wt_aa / mutant_aa must still trigger the
     residue-pair rule via the pack's field_roles patterns."""
-    from app.agent import derive
+    from mcp_extraction.agent import derive
 
     names = ["mutation", "protein", "wt_aa", "mutant_aa"]
     context = ExtractionContext(
@@ -1583,7 +1616,7 @@ def test_post_processors_resolve_renamed_residue_fields():
 def test_a_critique_that_clears_the_residues_cannot_undo_the_rule():
     """Regression: a critique cleared Neutral_AA and Negative_AA on 19 records because
     the text names no pair. The rule re-derives them after every tool step."""
-    from app.agent.extraction_agent import _run_auto_checks
+    from mcp_extraction.agent.extraction_agent import _run_auto_checks
 
     state = _agentic_state()
     state["records"] = [
@@ -1595,7 +1628,7 @@ def test_a_critique_that_clears_the_residues_cannot_undo_the_rule():
 
 
 def test_extraction_derives_the_residues_from_the_direction_label():
-    from app.agent.agent_tools import agentic_extract
+    from mcp_extraction.agent.agent_tools import agentic_extract
 
     lines = [
         json.dumps({"mutation": "G72E", "protein": "HA", "Subtype": "H9N2", "effect_direction": "negative",
@@ -1614,7 +1647,7 @@ def test_extraction_derives_the_residues_from_the_direction_label():
 
 
 def test_parse_decision_edge_cases():
-    from app.agent.extraction_agent import _parse_decision
+    from mcp_extraction.agent.extraction_agent import _parse_decision
 
     assert _parse_decision('{"action": "extract", "args": {}, "reasoning": "go"}') == {
         "action": "extract",
@@ -1634,7 +1667,7 @@ def test_parse_decision_edge_cases():
 
 
 def test_verdicts_improved():
-    from app.agent.agent_tools import verdicts_improved
+    from mcp_extraction.agent.agent_tools import verdicts_improved
 
     before = {"r1": {"verdict": "flag"}, "r2": {"verdict": "reject"}}
     assert verdicts_improved(before, {}) is True
@@ -1645,7 +1678,7 @@ def test_verdicts_improved():
 
 
 def test_snapshot_records_deep_copies():
-    from app.agent.agent_tools import snapshot_records
+    from mcp_extraction.agent.agent_tools import snapshot_records
 
     records = [{"record_id": "r1", "mutation": "H274Y", "nested": {"a": 1}}]
     snap = snapshot_records(records)
@@ -1690,8 +1723,8 @@ class _AgentStubLLM:
 
 
 def _agent_run_state(stub: _AgentStubLLM, max_steps: int = 15) -> object:
-    from app.config import Settings
-    from app.pipeline.state import RunState
+    from mcp_extraction.config import Settings
+    from mcp_extraction.pipeline.state import RunState
 
     settings_obj = Settings()
     settings_obj.agent_max_steps_per_paper = max_steps
@@ -1709,7 +1742,7 @@ def _agent_run_state(stub: _AgentStubLLM, max_steps: int = 15) -> object:
 
 
 def _inject_agent_ctx(state, stub, paper) -> None:
-    from app.agent.extraction_agent import AgenticCtx
+    from mcp_extraction.agent.extraction_agent import AgenticCtx
 
     AgenticCtx(
         client=stub,
@@ -1728,7 +1761,7 @@ def test_run_paper_agent_e2e_extract_then_finish():
     first so that every accepted record carries a reviewer verdict.  The minimum
     path is therefore 3 decide calls rather than 2.
     """
-    from app.agent.extraction_agent import run_paper_agent
+    from mcp_extraction.agent.extraction_agent import run_paper_agent
 
     stub = _AgentStubLLM(
         decisions=['{"action": "extract"}', '{"action": "finish"}', '{"action": "finish"}'],
@@ -1750,7 +1783,7 @@ def test_run_paper_agent_e2e_extract_then_finish():
 
 
 def test_run_paper_agent_no_full_text_fails_fast():
-    from app.agent.extraction_agent import run_paper_agent
+    from mcp_extraction.agent.extraction_agent import run_paper_agent
 
     stub = _AgentStubLLM(decisions=[], extract_response="")
     state = _agent_run_state(stub)
@@ -1767,7 +1800,7 @@ def test_run_paper_agent_no_full_text_fails_fast():
 
 def test_run_paper_agent_budget_halt():
     """The step budget must halt the loop and surface a budget finish reason."""
-    from app.agent.extraction_agent import run_paper_agent
+    from mcp_extraction.agent.extraction_agent import run_paper_agent
 
     # decide keeps choosing lookup forever; budget must break the loop
     stub = _AgentStubLLM(
@@ -1788,7 +1821,7 @@ def test_run_paper_agent_budget_halt():
 
 
 def test_run_paper_agent_cancelled():
-    from app.agent.extraction_agent import run_paper_agent
+    from mcp_extraction.agent.extraction_agent import run_paper_agent
 
     stub = _AgentStubLLM(
         decisions=['{"action": "lookup", "args": {"mode": "search", "query": "H274Y"}}'] * 5,
@@ -1830,7 +1863,7 @@ class _OscillatingLLM(_AgentStubLLM):
 
 
 def _run_oscillating(max_rounds: int, decisions: list[str]) -> _OscillatingLLM:
-    from app.agent.extraction_agent import run_paper_agent
+    from mcp_extraction.agent.extraction_agent import run_paper_agent
 
     stub = _OscillatingLLM(
         decisions=decisions, extract_response='{"mutation": "H274Y", "protein": "WRONG"}\n'
@@ -1860,7 +1893,7 @@ def test_critique_loop_stops_when_it_re_raises_what_repair_closed():
 
 def test_review_repair_improves_and_keeps():
     """review -> review_repair: repair fixes the flagged field, re-review accepts."""
-    from app.agent.extraction_agent import run_paper_agent
+    from mcp_extraction.agent.extraction_agent import run_paper_agent
 
     stub = _AgentStubLLM(
         decisions=[
@@ -1905,8 +1938,8 @@ def test_review_repair_improves_and_keeps():
 
 def test_review_repair_reverts_without_improvement():
     """When the re-review is not better, the pre-repair snapshot is restored."""
-    from app.agent.agent_tools import snapshot_records
-    from app.agent.extraction_agent import AgenticCtx, _review_repair
+    from mcp_extraction.agent.agent_tools import snapshot_records
+    from mcp_extraction.agent.extraction_agent import AgenticCtx, _review_repair
 
     records = [
         {
@@ -1960,7 +1993,7 @@ def test_post_review_reextract_forces_second_review():
     The review must delete a record so extract becomes legal afterwards
     (extract requires empty records or a deletion), mirroring the real run.
     """
-    from app.agent.extraction_agent import run_paper_agent
+    from mcp_extraction.agent.extraction_agent import run_paper_agent
 
     class _ReviewDeleteStub(_AgentStubLLM):
         """Review rejects r1 once, then accepts; repair applies the delete."""
@@ -2019,7 +2052,7 @@ def test_post_review_reextract_forces_second_review():
 
 def test_review_repair_count_caps_review_passes():
     """Ping-pong guard: review passes are bounded by max_review_repair_count."""
-    from app.agent.extraction_agent import _legal_actions, route_after_decide
+    from mcp_extraction.agent.extraction_agent import _legal_actions, route_after_decide
 
     state = {
         "records": [{"record_id": "r1"}],
@@ -2039,7 +2072,7 @@ def test_budget_halt_with_forced_review_marks_records_unreviewed():
     The review deletes a record so the post-review extract is legal; the
     budget (max_steps=3) then halts before the forced review can run.
     """
-    from app.agent.extraction_agent import run_paper_agent
+    from mcp_extraction.agent.extraction_agent import run_paper_agent
 
     class _ReviewDeleteStub(_AgentStubLLM):
         """Review rejects r1 once; repair applies the delete."""
@@ -2100,7 +2133,7 @@ def test_forced_review_fires_even_when_review_cap_already_spent():
     generation must still run despite the exhausted cap — previously the run
     finalized with every generation-2 record quarantined as unreviewed.
     """
-    from app.agent.extraction_agent import run_paper_agent
+    from mcp_extraction.agent.extraction_agent import run_paper_agent
 
     class _ReviewDeleteStub(_AgentStubLLM):
         """Review rejects r1 once, then accepts; repair applies the delete."""
@@ -2158,8 +2191,8 @@ def test_forced_review_fires_even_when_review_cap_already_spent():
 
 def test_run_paper_agent_status_is_lowercase_enum_value():
     """Regression: status must be a PaperStatus value so PaperStatus(status) works."""
-    from app.agent.extraction_agent import run_paper_agent
-    from app.models import PaperStatus
+    from mcp_extraction.agent.extraction_agent import run_paper_agent
+    from mcp_extraction.models import PaperStatus
 
     stub = _AgentStubLLM(
         decisions=['{"action": "extract"}', '{"action": "finish"}'],
@@ -2178,8 +2211,8 @@ def test_run_paper_agent_status_is_lowercase_enum_value():
 
 def test_run_paper_agent_failure_status_is_lowercase_enum_value():
     """Regression: the FAILED paths must also return a PaperStatus value."""
-    from app.agent.extraction_agent import run_paper_agent
-    from app.models import PaperStatus
+    from mcp_extraction.agent.extraction_agent import run_paper_agent
+    from mcp_extraction.models import PaperStatus
 
     stub = _AgentStubLLM(decisions=[], extract_response="")
     state = _agent_run_state(stub)
@@ -2193,8 +2226,8 @@ def test_run_paper_agent_failure_status_is_lowercase_enum_value():
 
 def test_log_step_serializes_tool_args_for_sqlite(monkeypatch):
     """Regression: tool_args is a dict in the graph but a TEXT column in SQLite."""
-    from app.agent import extraction_agent
-    from app.pipeline import persistence
+    from mcp_extraction.agent import extraction_agent
+    from mcp_extraction.pipeline import persistence
 
     captured: dict = {}
 
@@ -2239,8 +2272,8 @@ def test_log_step_serializes_tool_args_for_sqlite(monkeypatch):
 
 
 def test_log_step_passes_none_for_empty_tool_args(monkeypatch):
-    from app.agent import extraction_agent
-    from app.pipeline import persistence
+    from mcp_extraction.agent import extraction_agent
+    from mcp_extraction.pipeline import persistence
 
     captured: dict = {}
     monkeypatch.setattr(
@@ -2285,7 +2318,7 @@ def test_agentic_lookup_is_synchronous():
     """Regression: the lookup tool is sync; awaiting it raised TypeError."""
     import inspect
 
-    from app.agent import agent_tools
+    from mcp_extraction.agent import agent_tools
 
     assert not inspect.iscoroutinefunction(agent_tools.agentic_lookup)
 def test_chat_tools_sends_bearer_authorization_header():
@@ -2298,8 +2331,8 @@ def test_chat_tools_sends_bearer_authorization_header():
 
     import httpx
 
-    from app.config import settings
-    from app.llm.client import LLMClient
+    from mcp_extraction.config import settings
+    from mcp_extraction.llm.client import LLMClient
 
     seen: dict[str, str | None] = {}
 
@@ -2343,7 +2376,7 @@ def test_llm_client_uses_one_http_client_per_event_loop():
     """
     import asyncio
 
-    from app.llm.client import LLMClient
+    from mcp_extraction.llm.client import LLMClient
 
     client = LLMClient()
 
@@ -2372,8 +2405,8 @@ def test_llm_client_uses_one_http_client_per_event_loop():
     forever. The decide node then re-offered repair every step until the budget
     ran out, ending the paper with "step budget exhausted (N steps)".
     """
-    from app.agent.agent_tools import agentic_repair
-    from app.agent.extraction_agent import AgenticCtx, _tool_execute
+    from mcp_extraction.agent.agent_tools import agentic_repair
+    from mcp_extraction.agent.extraction_agent import AgenticCtx, _tool_execute
 
     class _Stub:
         async def chat(self, *_args, **_kwargs):
@@ -2432,7 +2465,7 @@ def test_llm_client_uses_one_http_client_per_event_loop():
 
 def test_repair_that_resolves_nothing_is_dropped_after_two_stalls():
     """A repair returning no usable fixes must not loop forever either."""
-    from app.agent.extraction_agent import AgenticCtx, _tool_execute
+    from mcp_extraction.agent.extraction_agent import AgenticCtx, _tool_execute
 
     class _Stub:
         async def chat(self, *_args, **_kwargs):
@@ -2482,7 +2515,7 @@ def test_repair_that_resolves_nothing_is_dropped_after_two_stalls():
 # ---------------------------------------------------------------------------
 
 def _fasta_record(record_id, sequence, protein=None, subtype=None):
-    from seq_alignment.readers.fasta import FastaRecord
+    from mcp_seq_alignment.readers.fasta import FastaRecord
 
     return FastaRecord(id=record_id, sequence=sequence, protein=protein, subtype=subtype)
 
@@ -2491,7 +2524,7 @@ class _IdentityAligner:
     """Fake aligner: returns the two sequences as an ungapped 1:1 alignment."""
 
     def align(self, ref_id, ref_sequence, query_id, query_sequence):
-        from seq_alignment.alignment.base import AlignmentResult
+        from mcp_seq_alignment.alignment.base import AlignmentResult
 
         return AlignmentResult(
             ref_id=ref_id,
@@ -2510,7 +2543,7 @@ class _MissingResolver:
     """Fake resolver: every background lookup fails."""
 
     def resolve(self, strain, protein, subtype):
-        from seq_alignment.ncbi.resolver import BackgroundResult
+        from mcp_seq_alignment.ncbi.resolver import BackgroundResult
 
         return BackgroundResult(error=f"no background for {strain!r}")
 
@@ -2518,7 +2551,7 @@ class _MissingResolver:
 def test_select_global_matches_protein_only():
     """Global reference selection ignores the subtype: any record for the
     protein is chosen (longest wins) and no subtype warning is raised."""
-    from seq_alignment.references.database import ReferenceDB
+    from mcp_seq_alignment.references.database import ReferenceDB
 
     records = [
         _fasta_record("M2_H1N1", "M" * 100, protein="M2", subtype="H1N1"),
@@ -2538,14 +2571,14 @@ def test_select_global_matches_protein_only():
 
 
 def test_select_global_unknown_protein_returns_none():
-    from seq_alignment.references.database import ReferenceDB
+    from mcp_seq_alignment.references.database import ReferenceDB
 
     assert ReferenceDB([], []).select_global("M2", "H5N1") is None
 
 
 def test_fallback_candidates_require_protein_and_subtype():
     """Subtype-panel selection needs both protein and subtype to match."""
-    from seq_alignment.references.database import ReferenceDB
+    from mcp_seq_alignment.references.database import ReferenceDB
 
     panel = [
         _fasta_record("M2_H5N1", "S" * 90, protein="M2", subtype="H5N1"),
@@ -2558,7 +2591,7 @@ def test_fallback_candidates_require_protein_and_subtype():
 
 
 def test_select_fallback_matches_residue_at_position():
-    from seq_alignment.references.database import ReferenceDB
+    from mcp_seq_alignment.references.database import ReferenceDB
 
     seq_a = "S" * 26 + "A" + "S" * 3
     seq_v = "S" * 26 + "V" + "S" * 3
@@ -2582,7 +2615,7 @@ def test_select_fallback_applies_the_offset():
     Regression: ``select_fallback`` read the paper's raw position, which misses
     every mutation from a paper numbering the mature protein.
     """
-    from seq_alignment.references.database import ReferenceDB
+    from mcp_seq_alignment.references.database import ReferenceDB
 
     # Residue A sits at panel position 27, i.e. paper position 10 under a
     # mature-numbering offset of +17.
@@ -2598,7 +2631,7 @@ def test_select_fallback_applies_the_offset():
 
 
 def test_panel_has_residue_probes_the_whole_panel():
-    from seq_alignment.references.database import ReferenceDB
+    from mcp_seq_alignment.references.database import ReferenceDB
 
     db = ReferenceDB(
         [],
@@ -2622,9 +2655,9 @@ def _mapper_context(
     panel decision for every strain the test uses, plus ``""`` for records
     without one.
     """
-    from seq_alignment.mapper import GroupContext
-    from seq_alignment.models import PanelNumbering
-    from seq_alignment.references.database import ReferenceMatch
+    from mcp_seq_alignment.mapper import GroupContext
+    from mcp_seq_alignment.models import PanelNumbering
+    from mcp_seq_alignment.references.database import ReferenceMatch
 
     reference = ReferenceMatch(
         record=_fasta_record("M2_global_H1N1", global_seq, protein="M2", subtype="H1N1"),
@@ -2660,11 +2693,11 @@ def _run_map(mapper, record, context):
 def test_mapper_falls_back_when_background_residue_mismatches():
     """Background has the wrong residue at the paper position -> the subtype
     panel is tried and the record resolves through it."""
-    from seq_alignment.alignment.coordinates import AlignmentMap
-    from seq_alignment.config import MapperConfig
-    from seq_alignment.mapper import MutationMapper
-    from seq_alignment.models import ExtractedRecord, NumberingResult
-    from seq_alignment.references.database import ReferenceDB
+    from mcp_seq_alignment.alignment.coordinates import AlignmentMap
+    from mcp_seq_alignment.config import MapperConfig
+    from mcp_seq_alignment.mapper import MutationMapper
+    from mcp_seq_alignment.models import ExtractedRecord, NumberingResult
+    from mcp_seq_alignment.references.database import ReferenceDB
 
     global_seq = "M" * 26 + "A" + "M" * 70  # position 27 = A
     strain = "A/Duck/Jiangxi/6151/2003"
@@ -2706,11 +2739,11 @@ def test_mapper_falls_back_when_background_residue_mismatches():
 def test_mapper_panel_miss_keeps_original_mismatch_status():
     """When the panel cannot stand in, the original residue-mismatch failure
     is kept (not 'strain not found') and the miss reason is a warning."""
-    from seq_alignment.alignment.coordinates import AlignmentMap
-    from seq_alignment.config import MapperConfig
-    from seq_alignment.mapper import MutationMapper
-    from seq_alignment.models import ExtractedRecord, NumberingResult
-    from seq_alignment.references.database import ReferenceDB
+    from mcp_seq_alignment.alignment.coordinates import AlignmentMap
+    from mcp_seq_alignment.config import MapperConfig
+    from mcp_seq_alignment.mapper import MutationMapper
+    from mcp_seq_alignment.models import ExtractedRecord, NumberingResult
+    from mcp_seq_alignment.references.database import ReferenceDB
 
     global_seq = "M" * 26 + "A" + "M" * 70
     strain = "A/Duck/Jiangxi/6151/2003"
@@ -2749,10 +2782,10 @@ def test_mapper_panel_miss_keeps_original_mismatch_status():
 def test_mapper_falls_back_when_numbering_unresolved_with_backgrounds():
     """Group numbering inference failed but backgrounds exist -> the panel is
     still attempted instead of failing outright."""
-    from seq_alignment.config import MapperConfig
-    from seq_alignment.mapper import MutationMapper
-    from seq_alignment.models import ExtractedRecord, NumberingResult
-    from seq_alignment.references.database import ReferenceDB
+    from mcp_seq_alignment.config import MapperConfig
+    from mcp_seq_alignment.mapper import MutationMapper
+    from mcp_seq_alignment.models import ExtractedRecord, NumberingResult
+    from mcp_seq_alignment.references.database import ReferenceDB
 
     global_seq = "M" * 26 + "A" + "M" * 70
     strain = "A/Duck/Jiangxi/6151/2003"
@@ -2783,10 +2816,10 @@ def test_mapper_falls_back_when_numbering_unresolved_with_backgrounds():
 
 def test_mapper_no_background_uses_panel():
     """The original fallback path (no background at all) still resolves."""
-    from seq_alignment.config import MapperConfig
-    from seq_alignment.mapper import MutationMapper
-    from seq_alignment.models import ExtractedRecord, NumberingResult
-    from seq_alignment.references.database import ReferenceDB
+    from mcp_seq_alignment.config import MapperConfig
+    from mcp_seq_alignment.mapper import MutationMapper
+    from mcp_seq_alignment.models import ExtractedRecord, NumberingResult
+    from mcp_seq_alignment.references.database import ReferenceDB
 
     global_seq = "M" * 26 + "A" + "M" * 70
     references = ReferenceDB(
@@ -2821,10 +2854,10 @@ def test_mapper_no_background_panel_miss_returns_result():
     Regression: ``_map_record`` used to return ``_fallback(...)`` directly, so a
     miss produced ``None`` and ``run()`` crashed on ``result.record_id``.
     """
-    from seq_alignment.config import MapperConfig
-    from seq_alignment.mapper import MutationMapper
-    from seq_alignment.models import ExtractedRecord, NumberingResult
-    from seq_alignment.references.database import ReferenceDB
+    from mcp_seq_alignment.config import MapperConfig
+    from mcp_seq_alignment.mapper import MutationMapper
+    from mcp_seq_alignment.models import ExtractedRecord, NumberingResult
+    from mcp_seq_alignment.references.database import ReferenceDB
 
     global_seq = "M" * 26 + "A" + "M" * 70
     references = ReferenceDB(
@@ -2864,7 +2897,7 @@ def test_strain_variants_normalise_the_trailing_year():
     unrelated virus (an H3 record accepted for an H2N2 request). The bare
     token is no longer generated at all - only same-isolate respellings.
     """
-    from seq_alignment.parsing.strain import strain_variants
+    from mcp_seq_alignment.parsing.strain import strain_variants
 
     # Two-digit -> four-digit, and nothing looser after it.
     assert strain_variants("A/Netherlands/178/95") == [
@@ -2885,7 +2918,7 @@ def test_strain_variants_normalise_the_trailing_year():
 
 def test_strain_variants_century_pivot():
     """Years at or above the pivot are 1900s; below it both are offered."""
-    from seq_alignment.parsing.strain import strain_variants
+    from mcp_seq_alignment.parsing.strain import strain_variants
 
     # 58 can only be 1958 - influenza sequencing starts in the 1930s.
     assert strain_variants("A/Albany/6/58")[1:2] == ["A/Albany/6/1958"]
@@ -2897,7 +2930,7 @@ def test_strain_variants_century_pivot():
 
 
 def test_strain_variants_leaves_non_strain_names_alone():
-    from seq_alignment.parsing.strain import strain_variants
+    from mcp_seq_alignment.parsing.strain import strain_variants
 
     assert strain_variants("SC35") == ["SC35"]
     assert strain_variants("rHeN11") == ["rHeN11"]
@@ -2908,7 +2941,7 @@ def test_strain_variants_leaves_non_strain_names_alone():
 
 def test_variant_kind_separates_a_respelling_from_a_looser_match():
     """A year respelling is the same isolate and must not warn like a loose one."""
-    from seq_alignment.parsing.strain import variant_kind
+    from mcp_seq_alignment.parsing.strain import variant_kind
 
     assert variant_kind("A/Netherlands/178/95", "A/Netherlands/178/95") == "exact"
     assert variant_kind("A/Netherlands/178/95", "A/Netherlands/178/1995") == "year"
@@ -2919,8 +2952,8 @@ def test_variant_kind_separates_a_respelling_from_a_looser_match():
 
 def _numbering_observations(specs):
     """Observations from 'id:REF POS MUT' specs against one background string."""
-    from seq_alignment.models import ParsedMutation
-    from seq_alignment.numbering import Observation
+    from mcp_seq_alignment.models import ParsedMutation
+    from mcp_seq_alignment.numbering import Observation
 
     out = []
     for rid, ref, pos, mut in specs:
@@ -2940,7 +2973,7 @@ def test_confidence_requires_the_offset_to_explain_the_group():
     "6 of 8 decidable" and was labelled HIGH while only 7 of 32 mutations
     matched, and that offset was then trusted downstream.
     """
-    from seq_alignment.numbering import infer_numbering
+    from mcp_seq_alignment.numbering import infer_numbering
 
     # Background: A at 10 only. Three mutations are uniquely explained at
     # offset 0; seventeen more match nothing at any offset.
@@ -2960,7 +2993,7 @@ def test_confidence_requires_the_offset_to_explain_the_group():
 
 
 def test_confidence_is_high_when_the_offset_explains_the_whole_group():
-    from seq_alignment.numbering import infer_numbering
+    from mcp_seq_alignment.numbering import infer_numbering
 
     background = "M" * 9 + "ACDEF" + "M" * 90
     specs = [
@@ -2978,8 +3011,8 @@ def test_confidence_is_high_when_the_offset_explains_the_whole_group():
 
 
 def _panel_observation(record_id, ref_aa, position, mutant_aa="X"):
-    from seq_alignment.models import ParsedMutation
-    from seq_alignment.numbering import Observation
+    from mcp_seq_alignment.models import ParsedMutation
+    from mcp_seq_alignment.numbering import Observation
 
     return Observation(
         record_id=record_id,
@@ -2994,7 +3027,7 @@ def _panel_observation(record_id, ref_aa, position, mutant_aa="X"):
 
 def test_infer_panel_offset_votes_for_the_mature_offset():
     """A group whose positions only match at +16 resolves to +16."""
-    from seq_alignment.numbering import generate_hypotheses, infer_panel_offset
+    from mcp_seq_alignment.numbering import generate_hypotheses, infer_panel_offset
 
     # Panel carries D at 161, K at 172 and S at 175 -> paper positions 145/156/159
     # under mature numbering with a 16-residue signal peptide.
@@ -3017,7 +3050,7 @@ def test_infer_panel_offset_votes_for_the_mature_offset():
 
 def test_infer_panel_offset_reports_a_tie_as_ambiguous():
     """Two offsets with equal support must not be broken arbitrarily."""
-    from seq_alignment.numbering import generate_hypotheses, infer_panel_offset
+    from mcp_seq_alignment.numbering import generate_hypotheses, infer_panel_offset
 
     # r0 is explained only by +0, r1 only by +16: one vote each.
     panel = {10: "A", 36: "C"}
@@ -3037,7 +3070,7 @@ def test_infer_panel_offset_reports_a_tie_as_ambiguous():
 
 def test_infer_panel_offset_unresolved_when_nothing_is_unique():
     """A mutation matched by several offsets casts no vote."""
-    from seq_alignment.numbering import generate_hypotheses, infer_panel_offset
+    from mcp_seq_alignment.numbering import generate_hypotheses, infer_panel_offset
 
     # Position 10 matches at +0 and position 26 at +16, both for the same record.
     panel = {10: "A", 26: "A"}
@@ -3053,7 +3086,7 @@ def test_infer_panel_offset_unresolved_when_nothing_is_unique():
 
 def test_infer_panel_offset_collects_probe_failure_reasons():
     """A failed probe's detail callback feeds the unresolved evidence."""
-    from seq_alignment.numbering import generate_hypotheses, infer_panel_offset
+    from mcp_seq_alignment.numbering import generate_hypotheses, infer_panel_offset
 
     # Panel has A at 10 but the paper reports C10: no offset explains it.
     panel = {10: "A"}
@@ -3080,7 +3113,7 @@ def test_infer_panel_offset_collects_probe_failure_reasons():
 
 
 def test_infer_panel_offset_without_detail_callback_keeps_reasons_empty():
-    from seq_alignment.numbering import generate_hypotheses, infer_panel_offset
+    from mcp_seq_alignment.numbering import generate_hypotheses, infer_panel_offset
 
     panel = {10: "A"}
     observations = [_panel_observation("r0", "C", 10)]
@@ -3097,7 +3130,7 @@ def _panel_parsed(records):
     """(record, mutation) pairs for _resolve_panel_offsets, from 'id:MUT@strain'."""
     import re
 
-    from seq_alignment.models import ExtractedRecord, ParsedMutation
+    from mcp_seq_alignment.models import ExtractedRecord, ParsedMutation
 
     out = []
     for spec in records:
@@ -3122,10 +3155,10 @@ def _panel_parsed(records):
 
 def test_panel_offset_is_carried_over_when_the_article_offset_explains_the_strain():
     """A well-supported article offset wins; the panel does not re-derive one."""
-    from seq_alignment.config import MapperConfig
-    from seq_alignment.mapper import MutationMapper
-    from seq_alignment.models import NumberingResult
-    from seq_alignment.references.database import ReferenceDB
+    from mcp_seq_alignment.config import MapperConfig
+    from mcp_seq_alignment.mapper import MutationMapper
+    from mcp_seq_alignment.models import NumberingResult
+    from mcp_seq_alignment.references.database import ReferenceDB
 
     mapper = MutationMapper(
         MapperConfig(), ReferenceDB([], []), None, _IdentityAligner()
@@ -3155,10 +3188,10 @@ def test_weakly_supported_article_offset_is_not_carried_over():
     a "resolved, high confidence" offset explaining 7 of 32 mutations, and
     carrying it into the panel broke every record in the group.
     """
-    from seq_alignment.config import MapperConfig
-    from seq_alignment.mapper import MutationMapper
-    from seq_alignment.models import NumberingResult
-    from seq_alignment.references.database import ReferenceDB
+    from mcp_seq_alignment.config import MapperConfig
+    from mcp_seq_alignment.mapper import MutationMapper
+    from mcp_seq_alignment.models import NumberingResult
+    from mcp_seq_alignment.references.database import ReferenceDB
 
     # Panel carries A at 10 and C at 20, i.e. the paper's positions at offset 0.
     seq = list("M" * 60)
@@ -3188,9 +3221,9 @@ def test_weakly_supported_article_offset_is_not_carried_over():
 
 def test_panel_offsets_are_resolved_per_background_strain():
     """Each strain votes on its own mutations, not the group's."""
-    from seq_alignment.config import MapperConfig
-    from seq_alignment.mapper import MutationMapper
-    from seq_alignment.references.database import ReferenceDB
+    from mcp_seq_alignment.config import MapperConfig
+    from mcp_seq_alignment.mapper import MutationMapper
+    from mcp_seq_alignment.references.database import ReferenceDB
 
     # A at 10 (paper 10, offset 0) and C at 38 (paper 20, offset +18).
     seq = list("M" * 60)
@@ -3215,10 +3248,10 @@ def test_mapper_fallback_reads_the_panel_at_the_offset_position():
     every mature-numbered HA and NA mutation missed. The panel sequences carry
     the signal peptide, so the offset has to be applied.
     """
-    from seq_alignment.config import MapperConfig
-    from seq_alignment.mapper import MutationMapper
-    from seq_alignment.models import ExtractedRecord
-    from seq_alignment.references.database import ReferenceDB
+    from mcp_seq_alignment.config import MapperConfig
+    from mcp_seq_alignment.mapper import MutationMapper
+    from mcp_seq_alignment.models import ExtractedRecord
+    from mcp_seq_alignment.references.database import ReferenceDB
 
     # Panel sequence carries N at 161 and K at 172; the paper numbers from the
     # mature protein (H3 signal peptide, 16 residues) so it says 145 and 156.
@@ -3276,10 +3309,10 @@ def test_mapper_fallback_refused_when_the_panel_offset_is_ambiguous():
     Picking one of several coincidental offsets would emit a confident wrong
     global coordinate, which is worse than reporting the failure.
     """
-    from seq_alignment.config import MapperConfig
-    from seq_alignment.mapper import MutationMapper
-    from seq_alignment.models import ExtractedRecord, PanelNumbering
-    from seq_alignment.references.database import ReferenceDB
+    from mcp_seq_alignment.config import MapperConfig
+    from mcp_seq_alignment.mapper import MutationMapper
+    from mcp_seq_alignment.models import ExtractedRecord, PanelNumbering
+    from mcp_seq_alignment.references.database import ReferenceDB
 
     global_seq = "M" * 26 + "A" + "M" * 70
     references = ReferenceDB(
@@ -3323,10 +3356,10 @@ def test_mapper_panel_warning_keeps_matched_records_own_offsets():
     "matches no subtype-panel sequence" lead-in or another record's probe
     reasons; it should be told its own offsets and that the group vote failed.
     """
-    from seq_alignment.config import MapperConfig
-    from seq_alignment.mapper import MutationMapper
-    from seq_alignment.models import ExtractedRecord, PanelNumbering
-    from seq_alignment.references.database import ReferenceDB
+    from mcp_seq_alignment.config import MapperConfig
+    from mcp_seq_alignment.mapper import MutationMapper
+    from mcp_seq_alignment.models import ExtractedRecord, PanelNumbering
+    from mcp_seq_alignment.references.database import ReferenceDB
 
     global_seq = "M" * 26 + "A" + "M" * 70
     references = ReferenceDB(
@@ -3368,10 +3401,10 @@ def test_mapper_panel_warning_keeps_matched_records_own_offsets():
 
 def test_mapper_run_survives_panel_miss():
     """A record whose panel lookup misses must not abort the whole run."""
-    from seq_alignment.config import MapperConfig
-    from seq_alignment.mapper import MutationMapper
-    from seq_alignment.models import ExtractedRecord
-    from seq_alignment.references.database import ReferenceDB
+    from mcp_seq_alignment.config import MapperConfig
+    from mcp_seq_alignment.mapper import MutationMapper
+    from mcp_seq_alignment.models import ExtractedRecord
+    from mcp_seq_alignment.references.database import ReferenceDB
 
     global_seq = "M" * 26 + "A" + "M" * 70
     references = ReferenceDB(
@@ -3411,10 +3444,10 @@ def test_mapper_run_survives_panel_miss():
 
 def test_mapper_panel_warning_names_the_missing_subtype():
     """A subtype absent from the panel is named, with the subtypes present."""
-    from seq_alignment.config import MapperConfig
-    from seq_alignment.mapper import MutationMapper
-    from seq_alignment.models import ExtractedRecord
-    from seq_alignment.references.database import ReferenceDB
+    from mcp_seq_alignment.config import MapperConfig
+    from mcp_seq_alignment.mapper import MutationMapper
+    from mcp_seq_alignment.models import ExtractedRecord
+    from mcp_seq_alignment.references.database import ReferenceDB
 
     global_seq = "M" * 26 + "A" + "M" * 70
     references = ReferenceDB(
@@ -3448,10 +3481,10 @@ def test_mapper_panel_warning_names_the_missing_subtype():
 
 def test_mapper_panel_warning_names_the_residue_mismatch():
     """A residue the panel does not carry is reported with what is there."""
-    from seq_alignment.config import MapperConfig
-    from seq_alignment.mapper import MutationMapper
-    from seq_alignment.models import ExtractedRecord
-    from seq_alignment.references.database import ReferenceDB
+    from mcp_seq_alignment.config import MapperConfig
+    from mcp_seq_alignment.mapper import MutationMapper
+    from mcp_seq_alignment.models import ExtractedRecord
+    from mcp_seq_alignment.references.database import ReferenceDB
 
     # Panel has P at 27 where the paper reports A27V.
     panel_seq = "M" * 26 + "P" + "M" * 70
@@ -3486,11 +3519,11 @@ def test_mapper_panel_warning_names_the_residue_mismatch():
 def test_mapper_ambiguous_numbering_reports_both_hypotheses():
     """Ambiguous numbering with two tied offsets -> status stays ambiguous and
     the global fields carry both readings joined with a comma."""
-    from seq_alignment.alignment.coordinates import AlignmentMap
-    from seq_alignment.config import MapperConfig
-    from seq_alignment.mapper import MutationMapper
-    from seq_alignment.models import ExtractedRecord, NumberingResult
-    from seq_alignment.references.database import ReferenceDB
+    from mcp_seq_alignment.alignment.coordinates import AlignmentMap
+    from mcp_seq_alignment.config import MapperConfig
+    from mcp_seq_alignment.mapper import MutationMapper
+    from mcp_seq_alignment.models import ExtractedRecord, NumberingResult
+    from mcp_seq_alignment.references.database import ReferenceDB
 
     global_seq = "M" * 26 + "A" + "M" * 70  # global position 27 = A
     strain = "A/Duck/Jiangxi/6151/2003"
@@ -3544,10 +3577,10 @@ def test_mapper_ambiguous_numbering_reports_both_hypotheses():
 def test_mapper_ambiguous_numbering_without_tied_offsets_stays_plain():
     """Ambiguous outcome with no recoverable offsets keeps the old behaviour:
     raw-position background residue, no comma-joined fields."""
-    from seq_alignment.config import MapperConfig
-    from seq_alignment.mapper import MutationMapper
-    from seq_alignment.models import ExtractedRecord, NumberingResult
-    from seq_alignment.references.database import ReferenceDB
+    from mcp_seq_alignment.config import MapperConfig
+    from mcp_seq_alignment.mapper import MutationMapper
+    from mcp_seq_alignment.models import ExtractedRecord, NumberingResult
+    from mcp_seq_alignment.references.database import ReferenceDB
 
     global_seq = "M" * 26 + "A" + "M" * 70
     strain = "A/Duck/Jiangxi/6151/2003"
@@ -3586,7 +3619,7 @@ def test_attach_alignment_log_is_idempotent(tmp_path):
     never duplicated by repeated attachments."""
     import logging
 
-    from seq_alignment.log_config import attach_alignment_log, detach_handler, get_logger
+    from mcp_seq_alignment.log_config import attach_alignment_log, detach_handler, get_logger
 
     root = logging.getLogger("seq_alignment")
     before = list(root.handlers)
@@ -3621,7 +3654,7 @@ def test_attach_alignment_log_is_idempotent(tmp_path):
 # seq_alignment: pathogen-agnostic inference
 # ---------------------------------------------------------------------------
 def test_fasta_identifier_is_parsed_for_any_pathogen():
-    from seq_alignment.readers.fasta import parse_fasta_text
+    from mcp_seq_alignment.readers.fasta import parse_fasta_text
 
     text = (
         ">E_DENV1_Human_2016_Singapore E|DENV-1/SG/2016|2016-05-01|KY586699|x\nMKT\n"
@@ -3635,14 +3668,14 @@ def test_fasta_identifier_is_parsed_for_any_pathogen():
 
 
 def test_accession_scan_ignores_non_accession_fields():
-    from seq_alignment.readers.fasta import parse_fasta_text
+    from mcp_seq_alignment.readers.fasta import parse_fasta_text
 
     text = ">HA_H5N1_x HA|A/chicken/Y/2004|2004-01-01|H5N1|C1|CY123456\nMKT\n"
     assert parse_fasta_text(text)[0].accession == "CY123456"
 
 
 def test_subtype_normalisation_is_generic():
-    from seq_alignment.parsing.subtype import first_segment, normalize_subtype
+    from mcp_seq_alignment.parsing.subtype import first_segment, normalize_subtype
 
     assert normalize_subtype("A(H1N1)pdm09") == "H1N1"
     assert normalize_subtype("H3N2v") == "H3N2"
@@ -3652,8 +3685,8 @@ def test_subtype_normalisation_is_generic():
 
 
 def test_viral_filter_and_product_matching_are_pathogen_agnostic():
-    from seq_alignment.ncbi.candidates import _product_matches, rank_candidates
-    from seq_alignment.ncbi.genbank import CdsFeature, GenBankRecord
+    from mcp_seq_alignment.ncbi.candidates import _product_matches, rank_candidates
+    from mcp_seq_alignment.ncbi.genbank import CdsFeature, GenBankRecord
 
     def record(organism, gene, product, n):
         cds = CdsFeature(location="1..9", protein_id="P1", product=product, gene=gene, translation="M" * n)
@@ -3666,8 +3699,8 @@ def test_viral_filter_and_product_matching_are_pathogen_agnostic():
 
 
 def test_signal_peptide_lookup_without_protein_allow_list():
-    from seq_alignment.readers.fasta import FastaRecord
-    from seq_alignment.references.database import ReferenceDB
+    from mcp_seq_alignment.readers.fasta import FastaRecord
+    from mcp_seq_alignment.references.database import ReferenceDB
 
     table = {"HA": 16, "HA:H10": 15}
     db = ReferenceDB([], [], table)
@@ -3678,7 +3711,7 @@ def test_signal_peptide_lookup_without_protein_allow_list():
 
 
 def test_mutation_rejects_x_as_stop_or_unknown():
-    from seq_alignment.parsing.mutation import parse_mutation
+    from mcp_seq_alignment.parsing.mutation import parse_mutation
 
     assert parse_mutation("Q145N").ok
     assert not parse_mutation("Q145X").ok
@@ -3686,8 +3719,8 @@ def test_mutation_rejects_x_as_stop_or_unknown():
 
 
 def test_alignment_passes_uses_unrounded_ratios():
-    from seq_alignment.alignment.base import AlignmentResult
-    from seq_alignment.alignment.coordinates import AlignmentMap
+    from mcp_seq_alignment.alignment.base import AlignmentResult
+    from mcp_seq_alignment.alignment.coordinates import AlignmentMap
 
     ref = "A" * 100000
     query = "C" * 4 + "A" * 99996
@@ -3698,7 +3731,7 @@ def test_alignment_passes_uses_unrounded_ratios():
 
 
 def test_product_matching_uses_acronyms_for_descriptive_products():
-    from seq_alignment.ncbi.candidates import _product_matches
+    from mcp_seq_alignment.ncbi.candidates import _product_matches
 
     assert _product_matches("matrix protein 2", "M2")
     assert not _product_matches("matrix protein 1", "M2")
@@ -3709,8 +3742,8 @@ def test_product_matching_uses_acronyms_for_descriptive_products():
 
 
 def test_resolver_tries_exact_strain_fully_before_year_variants():
-    from seq_alignment.ncbi.genbank import CdsFeature, GenBankRecord
-    from seq_alignment.ncbi import resolver as resolver_module
+    from mcp_seq_alignment.ncbi.genbank import CdsFeature, GenBankRecord
+    from mcp_seq_alignment.ncbi import resolver as resolver_module
 
     def rec(acc, n):
         cds = CdsFeature(location="1..9", protein_id=acc + "_p", product="matrix protein 2", gene="M", translation="M" * n)
@@ -3754,8 +3787,8 @@ def test_resolver_falls_back_to_unquoted_query_when_phrase_search_misses():
     it, so the cleaned name is a prefix of the stored value and the quoted query
     returns nothing. The unquoted spelling must still be tried.
     """
-    from seq_alignment.ncbi.genbank import CdsFeature, GenBankRecord
-    from seq_alignment.ncbi import resolver as resolver_module
+    from mcp_seq_alignment.ncbi.genbank import CdsFeature, GenBankRecord
+    from mcp_seq_alignment.ncbi import resolver as resolver_module
 
     def rec(acc, n):
         cds = CdsFeature(location="1..9", protein_id=acc + "_p", product="hemagglutinin", gene="HA", translation="M" * n)
@@ -3797,8 +3830,8 @@ def test_resolver_falls_back_to_unquoted_query_when_phrase_search_misses():
 
 def test_coverage_counts_only_reference_residues_the_query_covers():
     """A query that spans half the reference must not report full coverage."""
-    from seq_alignment.alignment.base import AlignmentResult
-    from seq_alignment.alignment.coordinates import AlignmentMap
+    from mcp_seq_alignment.alignment.base import AlignmentResult
+    from mcp_seq_alignment.alignment.coordinates import AlignmentMap
 
     ref = "MKTIIALSYI"
     full = AlignmentMap.build(AlignmentResult(
@@ -3817,7 +3850,7 @@ def test_coverage_counts_only_reference_residues_the_query_covers():
 # ---------------------------------------------------------------------------
 
 def test_domain_field_specs_loaded_from_virology_pack():
-    from app.domain.domains import get_field_specs
+    from mcp_extraction.domain.domains import get_field_specs
 
     specs = get_field_specs("virology")
     assert "mutation" in specs
@@ -3829,7 +3862,7 @@ def test_domain_field_specs_loaded_from_virology_pack():
 
 
 def test_domain_table_row_patterns_loaded_from_virology_pack():
-    from app.domain.domains import get_table_row_patterns
+    from mcp_extraction.domain.domains import get_table_row_patterns
 
     patterns = get_table_row_patterns("virology")
     assert len(patterns) >= 3
@@ -3837,7 +3870,7 @@ def test_domain_table_row_patterns_loaded_from_virology_pack():
 
 
 def test_schema_violations_reads_from_domain_field_specs():
-    from app.agent.agent_tools import _schema_violations
+    from mcp_extraction.agent.agent_tools import _schema_violations
 
     context = _ctx([{"name": "mutation", "description": "m"}, {"name": "protein", "description": "p"}])
     # Inject domain specs as the orchestrator would
@@ -3852,7 +3885,7 @@ def test_schema_violations_reads_from_domain_field_specs():
 
 def test_schema_violations_field_level_wins_over_domain_spec():
     """An explicit field.pattern overrides the domain spec."""
-    from app.agent.agent_tools import _schema_violations
+    from mcp_extraction.agent.agent_tools import _schema_violations
 
     context = _ctx([{"name": "mutation", "description": "m", "pattern": r"^[A-Z]\d{3}[A-Z]$"}])
     context._domain_field_specs = {"mutation": {"pattern": r"^[A-Z]\d+[A-Z]$"}}
@@ -3863,7 +3896,7 @@ def test_schema_violations_field_level_wins_over_domain_spec():
 
 
 def test_finalize_uses_domain_field_spec_pattern():
-    from app.agent.extraction_agent import _finalize
+    from mcp_extraction.agent.extraction_agent import _finalize
 
     state = _agentic_state()
     state["records"] = [
@@ -3878,7 +3911,7 @@ def test_finalize_uses_domain_field_spec_pattern():
 
 
 def test_record_view_is_dynamic_from_context():
-    from app.agent.extraction_agent import _record_view
+    from mcp_extraction.agent.extraction_agent import _record_view
 
     context = _ctx([{"name": "gene", "description": "gene"}, {"name": "position", "description": "pos"}])
     record = {"record_id": "r1", "gene": "HA", "position": "274", "mutation": "H274Y"}
@@ -3891,7 +3924,7 @@ def test_record_view_is_dynamic_from_context():
 
 def test_rolling_chunks_uses_custom_table_row_patterns():
     """Custom table_row_patterns override the default mutation/strain patterns."""
-    from app.llm.chunking import rolling_chunks
+    from mcp_extraction.llm.chunking import rolling_chunks
 
     # Lines starting with gene names should be kept together as a table block
     text = (
@@ -3914,7 +3947,7 @@ def test_settings_resolves_relative_log_dir_against_base_dir():
     MCP clients spawn stdio servers with their own working directory (often a
     protected one), so CWD-relative paths made ./logs and ./output unwritable.
     """
-    from app.config import BASE_DIR, Settings
+    from mcp_extraction.config import BASE_DIR, Settings
 
     saved = os.environ.get("LOG_DIR")
     try:

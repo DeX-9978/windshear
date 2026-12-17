@@ -5,7 +5,7 @@ import asyncio
 
 
 def test_extraction_tools_registered():
-    from app.mcp.extraction import mcp
+    from mcp_extraction.mcp.extraction import mcp
     tool_names = {t.name for t in mcp._tool_manager.list_tools()}
     for name in ("run_extraction_query", "run_extraction_pdf", "get_run",
                  "get_run_events", "cancel_run", "create_dataset",
@@ -14,13 +14,13 @@ def test_extraction_tools_registered():
 
 
 def test_get_run_missing_returns_error():
-    from app.mcp.extraction import get_run
+    from mcp_extraction.mcp.extraction import get_run
     result = asyncio.get_event_loop().run_until_complete(get_run("no-such-run"))
     assert "error" in result
 
 
 def test_get_run_response_has_no_pipeline_internals():
-    from app.mcp.extraction import get_run
+    from mcp_extraction.mcp.extraction import get_run
     result = asyncio.get_event_loop().run_until_complete(get_run("no-such-run"))
     forbidden = {"stop_reason", "triage_reason", "llm_calls", "llm_tokens", "llm_duration_ms"}
     for key in forbidden:
@@ -28,13 +28,13 @@ def test_get_run_response_has_no_pipeline_internals():
 
 
 def test_cancel_missing_run_returns_error():
-    from app.mcp.extraction import cancel_run
+    from mcp_extraction.mcp.extraction import cancel_run
     result = asyncio.get_event_loop().run_until_complete(cancel_run("no-such-run"))
     assert "error" in result
 
 
 def test_get_run_tsv_includes_review_columns():
-    from app.mcp.extraction import _records_to_tsv
+    from mcp_extraction.mcp.extraction import _records_to_tsv
     records = [
         {
             "external_id": "pubmed:1",

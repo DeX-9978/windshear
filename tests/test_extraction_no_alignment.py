@@ -3,7 +3,7 @@
 
 def test_run_request_has_no_alignment_fields():
     """RunRequest must not carry alignment_template or alignment_enabled after cleanup."""
-    from app.models import RunRequest
+    from mcp_extraction.models import RunRequest
 
     fields = RunRequest.model_fields
     assert "alignment_template" not in fields
@@ -11,7 +11,7 @@ def test_run_request_has_no_alignment_fields():
 
 
 def test_run_result_has_no_alignment_field():
-    from app.models import RunResult
+    from mcp_extraction.models import RunResult
 
     assert "alignment" not in RunResult.model_fields
 

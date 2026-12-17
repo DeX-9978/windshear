@@ -1,0 +1,200 @@
+name: virology_coronavirus
+
+triggers:
+  - coronavirus
+  - SARS-CoV
+  - SARS-CoV-2
+  - COVID-19
+  - COVID
+  - MERS-CoV
+  - betacoronavirus
+  - spike protein
+  - ACE2
+  - RBD
+  - Omicron
+  - Delta
+  - Alpha
+  - Pango
+  - variant of concern
+  - VOC
+  - furin cleavage
+  - neutralization escape
+
+domain_knowledge: |
+  TAXONOMY
+  - Family Coronaviridae, subfamily Orthocoronavirinae. Four genera; medically important ones:
+      Betacoronavirus: SARS-CoV-2 (COVID-19), SARS-CoV (SARS 2002-03), MERS-CoV (ongoing),
+        seasonal HCoV-OC43 and HCoV-HKU1.
+      Alphacoronavirus: seasonal HCoV-229E and HCoV-NL63.
+  - SARS-CoV-2 is the dominant subject of current literature. When a paper does not specify
+    the coronavirus species, assume SARS-CoV-2 unless context clearly indicates otherwise.
+
+  GENOME ORGANIZATION (SARS-CoV-2 ~30 kb positive-sense ssRNA)
+  - ORF1a and ORF1b (overlapping, ~20 kb): encode polyprotein pp1a/pp1ab, cleaved to
+    16 non-structural proteins (nsp1–nsp16).
+      nsp3: PLpro (papain-like protease, deubiquitinase).
+      nsp5: 3CLpro / Mpro (main protease; antiviral drug target — nirmatrelvir/Paxlovid).
+      nsp12: RdRp (RNA-dependent RNA polymerase; remdesivir target).
+      nsp13: helicase.
+      nsp14: exonuclease (proofreading), N7-methyltransferase.
+      nsp16: 2'-O-methyltransferase.
+  - Structural proteins encoded downstream of ORF1b:
+      S   (spike): ~1,273 aa in SARS-CoV-2 Wuhan-Hu-1 reference.
+      ORF3a: viroporin.
+      E   (envelope): viroporin, role in budding.
+      M   (membrane): most abundant structural protein.
+      ORF6, ORF7a, ORF7b, ORF8, ORF9b: accessory proteins; immune antagonists.
+      N   (nucleocapsid): RNA packaging; diagnostic target.
+  - Reference genome: Wuhan-Hu-1 (GenBank MN908947.3 / NC_045512.2). Amino acid
+    positions in the literature default to this reference unless stated otherwise.
+
+  SPIKE PROTEIN DOMAIN ARCHITECTURE (Wuhan-Hu-1 numbering)
+  - Signal peptide: aa 1–12.
+  - N-terminal domain (NTD): aa ~14–305. Contains NTD antigenic supersite (N1–N5 loops;
+    residues ~14, 20, 140–158, 245–264); target of NTD-directed neutralizing antibodies.
+  - Receptor-binding domain (RBD): aa ~319–541.
+      Receptor-binding motif (RBM): aa ~437–508 (direct ACE2 contact residues).
+      Key ACE2-contact residues: Y449, L452, E484, F486, Q493, G496, Q498, N501, Y505.
+      Class I–IV broadly neutralizing Ab epitopes map across the RBD.
+  - Furin cleavage site (S1/S2): RRAR↓SV at aa ~681–686; P681R/H mutations increase
+    furin cleavage efficiency and correlate with enhanced transmissibility/pathogenicity.
+  - S2 subunit: aa ~686–1273.
+      Fusion peptide (FP): aa ~816–833.
+      Heptad repeat 1 (HR1): aa ~912–984.
+      Heptad repeat 2 (HR2): aa ~1163–1213.
+      Transmembrane domain (TM): aa ~1214–1234.
+      Cytoplasmic tail (CT): aa ~1235–1273.
+  - D614G: near-universal in all post-2020 strains; increases spike density and infectivity.
+
+  VARIANT AND LINEAGE NOMENCLATURE
+  - Pango (Phylogenetic Assignment of Named Global Outbreak) lineages: hierarchical letter/
+    number system (B.1.1.7, BA.2.86, XEC). The authoritative reference is pangolin / cov-lineages.org.
+  - WHO Greek-letter labels for Variants of Concern (VOC) and Variants of Interest (VOI):
+      Alpha    = B.1.1.7         (N501Y, del69-70, del144, P681H)
+      Beta     = B.1.351         (K417N, E484K, N501Y)
+      Gamma    = P.1             (K417T, E484K, N501Y)
+      Delta    = B.1.617.2       (L452R, T478K, P681R, D950N)
+      Omicron  = BA.1 and descendants (BA.1, BA.2, BA.4, BA.5, BQ.1, XBB, XBB.1.5,
+                 XBB.1.16, EG.5.1 "Eris", BA.2.86 "Pirola", JN.1, KP.1.1, KP.2, KP.3,
+                 XEC — the dominant strains in late 2024/2025)
+  - Recombinant lineages: prefixed X (e.g. XBB, XEC).
+  - When a paper mentions a WHO label (Delta, Omicron) also record the Pango equivalent.
+  - Omicron BA.2.86/JN.1 clade: additional RBD mutations relative to BA.2 include R346T,
+    L455S, F456L, A475V, V483del (in some), del69-70 revert, N460K.
+  - As of 2025: JN.1 descendants (KP.1.1, KP.2, KP.3) and XEC are dominant globally.
+
+  KEY SPIKE MUTATIONS AND FUNCTIONAL MEANING
+  - N501Y: increased ACE2 affinity; present in Alpha/Beta/Gamma/early Omicron.
+  - E484K/A: antibody escape (Class II/III sites); E484K in Beta/Gamma; E484A in Omicron BA.1.
+  - K417N/T: antibody escape (Class I/II sites); K417N in Beta/Omicron BA.1; K417T in Gamma.
+  - L452R: Class II/III antibody escape + receptor binding; Delta; also L452Q in some Omicron.
+  - P681R/H: furin cleavage site enhancement; P681R in Delta; P681H in Alpha/Omicron BA.1.
+  - F486P: Omicron BA.4/5 and descendants; alters ACE2 contact + antibody binding.
+  - R346T: Class III antibody escape (site 3); enriched in BQ.1, XBB, BA.2.86 and descendants.
+  - nsp5 (Mpro) mutations: in nirmatrelvir resistance — L50F, E166A/V, L167F, A173V.
+  - nsp12 (RdRp) mutations: in remdesivir resistance — V792I, C799F/R/Y, E802D.
+
+  MERS-CoV SPECIFICS
+  - Uses DPP4 (dipeptidyl peptidase 4) as the receptor instead of ACE2.
+  - Spike RBD residues important for DPP4 contact: Y499, L506, R511, V536.
+  - Clades A and B; main human cases are clade B, with dromedary camels as the reservoir.
+
+  ASSAYS AND EVIDENCE
+  - Pseudovirus neutralization (lentiviral or VSV backbone bearing SARS-CoV-2 spike):
+    safer, high-throughput; titre = ID50 or NT50 or FRNT50.
+  - Live-virus plaque reduction neutralization (PRNT): gold standard; BSL-3 required.
+  - ACE2-spike binding: SPR (surface plasmon resonance), BLI (bio-layer interferometry),
+    reported as KD or fold-change relative to Wuhan reference.
+  - Cryo-EM / X-ray structures: provide mechanistic context; count as structural evidence.
+  - Hamster and K18-hACE2 mouse models: standard small-animal models for in-vivo studies.
+
+  EFFECT TYPES
+  - Immune escape / neutralization resistance: reduced titres against convalescent sera,
+    vaccinee sera, or specific mAbs (bebtelovimab, sotrovimab, etc.).
+  - ACE2 binding affinity: increased or decreased receptor affinity.
+  - Transmissibility: fitness, competition, aerosol transmission assays.
+  - Drug resistance: antiviral IC50/EC50 fold-change (nirmatrelvir, remdesivir, molnupiravir).
+  - Replication fitness: growth kinetics, plaque size in Vero E6 / Calu-3 cells.
+  - Pathogenicity / virulence: weight loss, lung pathology, mortality in animal models.
+
+extraction_rules:
+  - >-
+    Strain / lineage naming: record both the Pango lineage (e.g. BA.2.86) and the WHO label
+    (e.g. Omicron) when both appear. If only the WHO label is given, map it to Pango using
+    the table in domain_knowledge. Use the full Pango designation as the strain value.
+  - >-
+    Spike position numbering: default to Wuhan-Hu-1 (NC_045512.2) mature spike numbering.
+    If the paper explicitly states a different reference sequence (e.g. BA.2 background),
+    record this in the numbering field.
+  - >-
+    nsp vs ORF naming: map nsp numbers to their encoding ORF and function; e.g. nsp5 is the
+    main protease (Mpro / 3CLpro) encoded in ORF1b. Record both short name and ORF if the
+    paper uses both.
+  - >-
+    Parent vs mutant: for engineered spike constructs or pseudoviruses, the backbone (e.g.
+    Wuhan D614G or the named Omicron background) is the reference strain. The introduced
+    point mutation is the variant. When a VOC is compared to Wuhan-Hu-1, Wuhan-Hu-1 is the
+    reference.
+  - >-
+    Neutralization escape: mutations that reduce the titre of a mAb or serum by ≥4-fold are
+    antigenically significant even if the paper does not use the word "escape". Assign
+    effect_direction negative.
+  - >-
+    ACE2 affinity: increased ACE2 binding (higher KD affinity) is not necessarily negative
+    for the pathogen; use context — if it correlates with enhanced transmissibility label it
+    negative; if it reflects vaccine antigen optimization label it positive.
+  - >-
+    Effect direction: in every record output the key effect_direction as exactly one of
+    negative, positive, neutral or unknown. Use unknown rather than guessing.
+  - >-
+    Neutral_AA and Negative_AA are assigned by code from the mutation and effect_direction.
+    Do not raise issues about these fields.
+
+identity_roles:
+  - role: mutation
+    field_patterns: ['(?i)^mutations?$', '(?i)^substitutions?$']
+  - role: protein
+    field_patterns: ['(?i)^protein$', '(?i)^gene$', '(?i)^orf$']
+  - role: subtype
+    field_patterns: ['(?i)^sub_?type$', '(?i)^lineage$', '(?i)^variant$']
+
+post_processors: [residue_pair_by_direction]
+
+glossary_roles:
+  - role: strain_neutral
+    field_patterns:
+      - '(?i)^strain_?neutral$'
+      - '(?i)^(wild_?type|background|parent(al)?|reference)_?strain$'
+  - role: subtype
+    field_patterns: ['(?i)^sub_?type$', '(?i)^lineage$', '(?i)^variant$']
+  - role: numbering
+    field_patterns:
+      - '(?i)^numbering(_?scheme)?$'
+      - '(?i)^aa_?numbering$'
+      - '(?i)^position_?numbering$'
+
+field_roles:
+  mutation: ['(?i)^mutations?$', '(?i)^substitutions?$']
+  neutral_residue: ['(?i)^neutral_?aa$', '(?i)^(wt|wild_?type|reference|parent(al)?|neutral)_?(aa|residue)$']
+  negative_residue: ['(?i)^negative_?aa$', '(?i)^(mut|mutant|alternate|alt|variant)_?(aa|residue)$']
+
+field_specs:
+  - name: mutation
+    pattern: "^[A-Z]\\d+[A-Z]$"
+  - name: protein
+    enum: [S, N, M, E, ORF1a, ORF1b, nsp1, nsp2, nsp3, nsp4, nsp5, nsp6, nsp7, nsp8,
+           nsp9, nsp10, nsp12, nsp13, nsp14, nsp15, nsp16, ORF3a, ORF6, ORF7a, ORF7b,
+           ORF8, ORF9b]
+  - name: Effects
+    enum: [Immune Escape, ACE2 Binding, Transmissibility, Drug Resistance, Replication Fitness,
+           Virulence, Furin Cleavage, Other]
+  - name: Interaction
+    enum: [none, antibody, ACE2, drug, hostProtein, nucleic_acids, other]
+
+table_row_patterns:
+  - "^[A-Z]\\d{1,4}[A-Z]?\\b"
+  - "^(del|ins)\\d+"
+  - "B[AQ]\\.\\d"
+  - "XBB"
+  - "JN\\.1"
+  - "KP\\.\\d"

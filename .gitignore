@@ -4,6 +4,7 @@ __pycache__/
 venv/
 .env
 .env.*
+!.env.example
 /logs/
 /cache/
 /output/
@@ -13,6 +14,6 @@ venv/
 *about.md
 /results/
 /scripts/
-/user_references/
 .copilot-scratch
-/tools/
+/mcp_seq_alignment/tools/
+/my_docs/

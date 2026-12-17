@@ -26,14 +26,14 @@ def _make_paper_row(external_id, title, year, doi, status, records):
 
 
 def _setup_run(root, run_id, paper_rows):
-    from app.pipeline import filestore, persistence
+    from mcp_extraction.pipeline import filestore, persistence
 
     orig = filestore.output_root
     filestore.output_root = lambda: root
     try:
         persistence.create_run_row(run_id, input_type="query", query="test", context={}, dataset_name=None)
         for row in paper_rows:
-            from app.models import PaperResult, PaperStatus
+            from mcp_extraction.models import PaperResult, PaperStatus
             pr = PaperResult(
                 external_id=row["external_id"],
                 title=row["title"],
@@ -49,7 +49,7 @@ def _setup_run(root, run_id, paper_rows):
 
 
 def test_get_clean_records_includes_quarantined_with_review_info():
-    from app.pipeline import filestore, persistence
+    from mcp_extraction.pipeline import filestore, persistence
 
     root = Path(tempfile.mkdtemp())
     orig = filestore.output_root
@@ -57,7 +57,7 @@ def test_get_clean_records_includes_quarantined_with_review_info():
     try:
         run_id = "test001"
         persistence.create_run_row(run_id, input_type="query", query="q", context={}, dataset_name=None)
-        from app.models import PaperResult, PaperStatus
+        from mcp_extraction.models import PaperResult, PaperStatus
         pr = PaperResult(
             external_id="pubmed:1",
             title="Test Paper",
@@ -108,7 +108,7 @@ def test_get_clean_records_includes_quarantined_with_review_info():
 
 
 def test_get_clean_records_skips_non_accepted_papers():
-    from app.pipeline import filestore, persistence
+    from mcp_extraction.pipeline import filestore, persistence
 
     root = Path(tempfile.mkdtemp())
     orig = filestore.output_root
@@ -116,7 +116,7 @@ def test_get_clean_records_skips_non_accepted_papers():
     try:
         run_id = "test002"
         persistence.create_run_row(run_id, input_type="query", query="q", context={}, dataset_name=None)
-        from app.models import PaperResult, PaperStatus
+        from mcp_extraction.models import PaperResult, PaperStatus
         for status in (PaperStatus.FAILED, PaperStatus.REJECTED):
             pr = PaperResult(
                 external_id=f"pubmed:{status.value}",
@@ -132,7 +132,7 @@ def test_get_clean_records_skips_non_accepted_papers():
 
 
 def test_get_clean_records_only_returns_named_fields():
-    from app.pipeline import filestore, persistence
+    from mcp_extraction.pipeline import filestore, persistence
 
     root = Path(tempfile.mkdtemp())
     orig = filestore.output_root
@@ -140,7 +140,7 @@ def test_get_clean_records_only_returns_named_fields():
     try:
         run_id = "test003"
         persistence.create_run_row(run_id, input_type="query", query="q", context={}, dataset_name=None)
-        from app.models import PaperResult, PaperStatus
+        from mcp_extraction.models import PaperResult, PaperStatus
         pr = PaperResult(
             external_id="pubmed:1",
             status=PaperStatus.ACCEPTED,
@@ -157,7 +157,7 @@ def test_get_clean_records_only_returns_named_fields():
 
 
 def test_get_clean_records_null_and_blank_fields_become_not_defined():
-    from app.pipeline import filestore, persistence
+    from mcp_extraction.pipeline import filestore, persistence
 
     root = Path(tempfile.mkdtemp())
     orig = filestore.output_root
@@ -165,7 +165,7 @@ def test_get_clean_records_null_and_blank_fields_become_not_defined():
     try:
         run_id = "test004"
         persistence.create_run_row(run_id, input_type="query", query="q", context={}, dataset_name=None)
-        from app.models import PaperResult, PaperStatus
+        from mcp_extraction.models import PaperResult, PaperStatus
         pr = PaperResult(
             external_id="pubmed:1",
             status=PaperStatus.ACCEPTED,

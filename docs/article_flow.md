@@ -6,18 +6,18 @@ End-to-end path of one article through the pipeline (single extraction path: the
 flowchart TB
     subgraph INGEST["1. Ingestion (orchestrator.execute_run)"]
         direction TB
-        Q["Query run<br/>POST /api/runs"] --> REF["Query reformulation<br/>(LLM, 3-6 variants)"]
+        Q["Query run<br/>MCP: run_extraction_query"] --> REF["Query reformulation<br/>(LLM, 3-6 variants)"]
         REF --> SEARCH["PubMed esearch + efetch<br/>(pool = N x multiplier)"]
         SEARCH --> RANK["LLM relevance ranking<br/>(one call, title+abstract)"]
         RANK --> FETCH["Full-text fetch chain<br/>NCBI efetch PMC -> Europe PMC<br/>-> Unpaywall -> PDF"]
-        PDF["PDF run<br/>POST /api/runs/pdf"] --> PARSE["PyMuPDF text extraction<br/>(full_text set immediately)"]
+        PDF["PDF run<br/>MCP: run_extraction_pdf"] --> PARSE["PyMuPDF text extraction<br/>(full_text set immediately)"]
         FETCH --> TRIM["Trim to N papers<br/>record failed fetches as FAILED"]
         PARSE --> TRIM
     end
 
     TRIM --> LOOP
 
-    subgraph LOOP["2. Per-paper extraction agent (app/agent/extraction_agent.py, LangGraph)"]
+    subgraph LOOP["2. Per-paper extraction agent (mcp_extraction/agent/extraction_agent.py, LangGraph)"]
         direction TB
         START2(["paper with full_text"]) --> NOFT{"full text<br/>present?"}
         NOFT -- "no" --> FAILFAST["FAILED: no_full_text<br/>(no LLM call)"]

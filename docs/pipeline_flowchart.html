@@ -338,12 +338,12 @@
 
   <header class="top">
     <h1>Windshear <span>&mdash; end-to-end pipeline</span></h1>
-    <p>Query in, structured mutation dataset out. Four swimlanes: ingestion &amp; search, the per-paper LangGraph agent, persistence &amp; optional sequence alignment, and the run outcome. Every node below maps to real code; defaults are taken from <code>app/config.py</code> and compared against <code>.env.example</code> and the active <code>.env</code>.</p>
+    <p>Query in, structured mutation dataset out. Four swimlanes: ingestion &amp; search, the per-paper LangGraph agent, persistence &amp; optional sequence alignment, and the run outcome. Every node below maps to real code in <code>mcp_extraction/</code>; defaults are taken from <code>mcp_extraction/config.py</code> and compared against <code>.env.example</code> and the active <code>.env</code>. Sequence alignment runs in a separate <code>mcp_seq_alignment</code> server.</p>
     <div class="meta">
-      <span class="chip o">FastAPI + LangGraph</span>
+      <span class="chip o">MCP stdio + LangGraph</span>
       <span class="chip">PubMed / PMC / Europe PMC / Unpaywall</span>
       <span class="chip b">File store (TSV/JSON/JSONL + zip)</span>
-      <span class="chip g">Optional MAFFT alignment</span>
+      <span class="chip g">Optional MAFFT alignment (separate MCP server)</span>
       <span class="chip">Glossary &amp; derive post-processors</span>
     </div>
   </header>
@@ -368,7 +368,7 @@
 
           <div class="node pill terminal" id="n-start">
             <div class="node-title">START</div>
-            <div class="node-sub"><code>POST /api/runs</code></div>
+            <div class="node-sub"><code>run_extraction_query</code> MCP tool</div>
           </div>
 
           <div class="node" id="n-domain">
@@ -424,8 +424,8 @@
           <div class="divider">alternate entry</div>
 
           <div class="node pill terminal mute" id="n-pdf">
-            <div class="node-title">POST /api/runs/pdf</div>
-            <div class="node-sub">multipart upload</div>
+            <div class="node-title">run_extraction_pdf</div>
+            <div class="node-sub">MCP tool &middot; base64 PDF bytes</div>
           </div>
 
           <div class="node" id="n-pdfval">
@@ -608,13 +608,13 @@
           </div>
 
           <div class="node" id="n-result">
-            <div class="node-title">RunResult + SSE</div>
+            <div class="node-title">RunResult (MCP response)</div>
             <div class="node-sub">records &middot; events &middot; usage</div>
           </div>
 
           <div class="node pill terminal" id="n-end">
             <div class="node-title">END</div>
-            <div class="node-sub"><code>GET /api/runs/{id}</code></div>
+            <div class="node-sub"><code>get_run</code> MCP tool</div>
           </div>
 
           <div class="node note" id="n-usage">
@@ -642,16 +642,16 @@
     <h3>Lane 1 &mdash; Ingest &amp; Search</h3>
 
     <article class="step">
-      <h4>1. API entry &amp; run creation <em>n-start</em></h4>
+      <h4>1. MCP entry &amp; run creation <em>n-start</em></h4>
       <dl>
         <dt>Does</dt>
-        <dd>Accepts <code>POST /api/runs</code> (JSON <code>RunRequest</code>) or <code>POST /api/runs/pdf</code> (multipart upload). Mints <code>run_id = uuid4().hex[:12]</code>, inserts a <code>runs</code> row with status <code>RUNNING</code>, launches <code>execute_run</code> as a background task, and returns immediately with the id.</dd>
+        <dd>Accepts MCP tool call <code>run_extraction_query</code> (JSON <code>RunRequest</code>) or <code>run_extraction_pdf</code> (base64-encoded PDF bytes). Mints <code>run_id = uuid4().hex[:12]</code>, registers the run with status <code>RUNNING</code>, launches <code>execute_run</code> as a background asyncio task, and returns the run id immediately.</dd>
         <dt>Code</dt>
-        <dd><code>app/api/runs.py</code>, <code>app/main.py</code></dd>
+        <dd><code>mcp_extraction/mcp/extraction.py</code></dd>
         <dt>Defaults</dt>
         <dd><code>UPLOAD_MAX_BYTES</code> &mdash; code default <b>52,428,800</b> (50&nbsp;MB), but <code>.env.example</code> and the active <code>.env</code> both set <b>10,000,000</b> (10&nbsp;MB). The env value wins.</dd>
-        <dt>Routes</dt>
-        <dd><code>GET /api/runs</code> &middot; <code>GET /api/runs/{id}</code> &middot; <code>GET /api/runs/{id}/events</code> (SSE) &middot; <code>POST /api/runs/{id}/cancel</code></dd>
+        <dt>MCP tools</dt>
+        <dd><code>run_extraction_query</code> &middot; <code>run_extraction_pdf</code> &middot; <code>get_run</code> &middot; <code>get_run_events</code> &middot; <code>cancel_run</code> &middot; <code>get_run_tsv</code> &middot; <code>create_dataset</code> &middot; <code>list_datasets</code> &middot; <code>get_dataset_records</code></dd>
       </dl>
     </article>
 
@@ -661,7 +661,7 @@
         <dt>Does</dt>
         <dd>Scores keyword triggers over the goal plus every field description. One or more hits selects a pack. The pack injects two prompt blocks: <code>domain_knowledge</code> (background the model should assume) and <code>extraction_rules</code> (mapping conventions such as how to normalise a mutation string).</dd>
         <dt>Code</dt>
-        <dd><code>app/domain/domains.py</code>, <code>app/domain/packs/virology.yaml</code></dd>
+        <dd><code>mcp_extraction/domain/domains.py</code>, <code>mcp_extraction/domain/packs/virology.yaml</code></dd>
         <dt>Defaults</dt>
         <dd>Only <code>virology.yaml</code> ships today. No trigger match &rarr; the generic engine runs with no domain block; nothing fails.</dd>
       </dl>
@@ -673,7 +673,7 @@
         <dt>Does</dt>
         <dd>If the query is a bare identifier &mdash; a 6&ndash;9 digit PMID, a <code>PMC&hellip;</code> id, or a DOI &mdash; it is converted to an exact field-tagged term (<code>[UID]</code>, <code>[PMCID]</code>, <code>[DOI]</code>) and reformulation is skipped entirely. Otherwise one LLM call rewrites the goal into up to six search variants; on failure it falls back to <code>[query]</code>.</dd>
         <dt>Code</dt>
-        <dd><code>orchestrator._prepare_query_papers</code>, <code>sources/pubmed.identifier_term</code></dd>
+        <dd><code>mcp_extraction/pipeline/orchestrator._prepare_query_papers</code>, <code>mcp_extraction/sources/pubmed.identifier_term</code></dd>
         <dt>LLM</dt>
         <dd><code>max_tokens=500</code>, <code>call_type="reformulate"</code></dd>
       </dl>
@@ -685,7 +685,7 @@
         <dt>Does</dt>
         <dd>esearch with <code>" OR ".join(f"({v})")</code> over the variants, <code>sort=relevance</code>, then efetch for abstracts and metadata. Results are deduped by DOI first, then by normalised title.</dd>
         <dt>Code</dt>
-        <dd><code>app/sources/pubmed.py</code> (<code>search</code>, <code>search_variants</code>, <code>search_identifier</code>)</dd>
+        <dd><code>mcp_extraction/sources/pubmed.py</code> (<code>search</code>, <code>search_variants</code>, <code>search_identifier</code>)</dd>
         <dt>Defaults</dt>
         <dd><code>retmax = SEARCH_RESULTS_PER_ROUND &times; SEARCH_POOL_MULTIPLIER</code> = <b>10 &times; 5 = 50</b>. NCBI calls are paced by <code>NCBILimiter</code> at <code>NCBI_MAX_RPS = 3.0</code>.</dd>
       </dl>
@@ -697,7 +697,7 @@
         <dt>Does</dt>
         <dd>A single call scores the pool against the goal and returns <code>{"selected":[{external_id, reason}], "rejected_note": &hellip;}</code>. Abstracts are truncated to 1,200 characters each. The target is <b>N + 2</b> &mdash; two extra papers are carried as a fetch buffer.</dd>
         <dt>Code</dt>
-        <dd><code>app/agent/ranker.py</code></dd>
+        <dd><code>mcp_extraction/agent/ranker.py</code></dd>
         <dt>LLM</dt>
         <dd><code>max_tokens=4000</code>, <code>call_type="rank"</code></dd>
         <dt>Fallbacks</dt>
@@ -711,7 +711,7 @@
         <dt>Does</dt>
         <dd>Walks an ordered chain and stops at the first success: <code>pmc_efetch</code> &rarr; <code>pmc_article_html</code> &rarr; <code>europepmc_xml</code> &rarr; <code>unpaywall</code> &rarr; <code>europepmc_pdf</code> &rarr; <code>paper_url</code>. Bot-gate pages (Cloudflare / captcha markers) are detected and retried; PMC abstract-only responses are rejected via a restriction marker and a missing <code>&lt;body&gt;</code>.</dd>
         <dt>Code</dt>
-        <dd><code>app/fetcher.py</code> &mdash; <code>_STEPS</code>, <code>fetch_full_text</code></dd>
+        <dd><code>mcp_extraction/fetcher.py</code> &mdash; <code>_STEPS</code>, <code>fetch_full_text</code></dd>
         <dt>Defaults</dt>
         <dd><code>FETCH_CONCURRENCY = 3</code> &middot; <code>HTTP_TIMEOUT = 20</code> &middot; bot-gate retries <b>5</b> with <b>2.0&nbsp;s</b> delay &middot; retryable statuses <code>{403, 429, 503}</code> &middot; <code>UNPAYWALL_EMAIL</code> (empty in code and <code>.env.example</code>; set in the active <code>.env</code>).</dd>
       </dl>
@@ -725,7 +725,7 @@
         <dt>PDF path</dt>
         <dd>Uploads are validated for size and the <code>%PDF-</code> magic bytes, extracted with PyMuPDF, then cleaned: NFKC normalisation, ligature repair, header/footer and page-number removal, de-hyphenation, <code>&plusmn;</code> restoration. The external id becomes <code>pdf:{sha1[:12]}</code>.</dd>
         <dt>Code</dt>
-        <dd><code>orchestrator._validate_pdf_papers</code>, <code>app/pdf_text.py</code></dd>
+        <dd><code>mcp_extraction/pipeline/orchestrator._validate_pdf_papers</code>, <code>mcp_extraction/pdf_text.py</code></dd>
       </dl>
     </article>
   </div>
@@ -740,7 +740,7 @@
         <dt>Does</dt>
         <dd>Before the paper loop starts the orchestrator calls <code>_resolve_identity</code> (4-tier: explicit &rarr; flag &rarr; pack &rarr; default) and <code>derive.resolve_post_processors</code> to match the domain pack's deterministic processors against this run's field names. Per paper: a LangGraph <code>StateGraph</code> is built (<code>decide</code> &rarr; <code>route_after_decide</code> &rarr; <code>tool_execute</code> | <code>review_repair</code> | <code>finalize</code> | <code>END</code>). A paper with no full text short-circuits to <code>FAILED: no_full_text</code>. If <code>GLOSSARY_ENABLED</code> is true and the domain pack declares <code>glossary_roles</code>, a single LLM call scans the full text to build an <code>{abbreviation: canonical}</code> map before the decide loop starts.</dd>
         <dt>Code</dt>
-        <dd><code>app/agent/extraction_agent.py</code> &mdash; <code>_build_graph</code>, <code>run_paper_agent</code>; <code>app/agent/glossary.py</code> &mdash; <code>agentic_glossary</code>; <code>app/domain/domains.py</code> &mdash; <code>resolve_identity_fields</code>; <code>app/agent/derive.py</code> &mdash; <code>resolve_post_processors</code></dd>
+        <dd><code>mcp_extraction/agent/extraction_agent.py</code> &mdash; <code>_build_graph</code>, <code>run_paper_agent</code>; <code>mcp_extraction/agent/glossary.py</code> &mdash; <code>agentic_glossary</code>; <code>mcp_extraction/domain/domains.py</code> &mdash; <code>resolve_identity_fields</code>; <code>mcp_extraction/agent/derive.py</code> &mdash; <code>resolve_post_processors</code></dd>
         <dt>Defaults</dt>
         <dd><code>AGENT_MAX_STEPS_PER_PAPER</code> &mdash; code default <b>15</b>, active <code>.env</code> <b>20</b>. Graph <code>recursion_limit = max_steps * 2 + 10</code>. <code>GLOSSARY_ENABLED = true</code> &middot; <code>GLOSSARY_TEXT_LIMIT = 20000</code>.</dd>
       </dl>
@@ -752,7 +752,7 @@
         <dt>Does</dt>
         <dd>One LLM call that chooses the next action plus its arguments from the legal set. The legal set is recomputed every turn: <code>["lookup","critique","repair","review","finish"]</code>, with <code>extract</code> prepended while no records exist or the last repair deleted content records. <code>review</code> is removed once <code>review_repair_count &ge; max_review_repair_count</code>. When a forced critique is pending the set collapses to <code>["critique","finish"]</code> (or just <code>["finish"]</code> if critique is capped). <b>Critique capping</b>: critique is blocked when <code>critique_rounds &ge; max_critique_rounds</code> (default 2), or when the last critique re-raised &ge; half the issues the previous repair had already closed. <b>Loop guard</b>: an action that returned the same result 2+ times in a row is removed from the legal set for that turn.</dd>
         <dt>Code</dt>
-        <dd><code>_decide</code>, <code>_legal_actions</code>, <code>_parse_decision</code>, <code>_critique_capped</code></dd>
+        <dd><code>mcp_extraction/agent/extraction_agent._decide</code>, <code>_legal_actions</code>, <code>_parse_decision</code>, <code>_critique_capped</code></dd>
       </dl>
     </article>
 
@@ -777,7 +777,7 @@
         <dt>Note</dt>
         <dd><code>forced_review</code> is armed automatically when <code>extract</code> runs after a review pass (a post-review re-extraction): the new generation must be reviewed before the model can finish, so the router intercepts the very next turn.</dd>
         <dt>Code</dt>
-        <dd><code>route_after_decide</code></dd>
+        <dd><code>mcp_extraction/agent/extraction_agent.route_after_decide</code></dd>
       </dl>
     </article>
 
@@ -787,7 +787,7 @@
         <dt>Does</dt>
         <dd>Splits the full text into rolling, table-aware chunks and makes one LLM call per chunk, merging the returned records and tagging each with its <code>_chunk_index</code>. Table blocks are kept atomic with their preceding header line; overlap is prepended on line boundaries rather than cut mid-line.</dd>
         <dt>Code</dt>
-        <dd><code>agent_tools.agentic_extract</code>, <code>app/llm/chunking.rolling_chunks</code></dd>
+        <dd><code>mcp_extraction/agent/agent_tools.agentic_extract</code>, <code>mcp_extraction/llm/chunking.rolling_chunks</code></dd>
         <dt>LLM</dt>
         <dd><code>max_tokens=8000</code>, <code>call_type="agentic_extract"</code></dd>
         <dt>Defaults</dt>
@@ -821,7 +821,7 @@
         <dt>Quote check</dt>
         <dd>At finalization time: if a mutation matches <code>^[A-Z]\d+[A-Z]$</code>, the position digits must literally appear in the source text. Otherwise the mutation string itself is compared via loose normalisation (NFKC, dashes stripped, lowercased).</dd>
         <dt>Code</dt>
-        <dd><code>_run_auto_checks</code>, <code>_quote_check_records</code>; <code>app/agent/derive.py</code> &mdash; <code>apply_post_processors</code>; <code>app/agent/glossary.py</code> &mdash; <code>agentic_resolve_glossary</code></dd>
+        <dd><code>mcp_extraction/agent/extraction_agent._run_auto_checks</code>, <code>_quote_check_records</code>; <code>mcp_extraction/agent/derive.py</code> &mdash; <code>apply_post_processors</code>; <code>mcp_extraction/agent/glossary.py</code> &mdash; <code>agentic_resolve_glossary</code></dd>
       </dl>
     </article>
 
@@ -831,7 +831,7 @@
         <dt>Does</dt>
         <dd>Splits the record set into accepted and quarantined. A record is quarantined when: the reviewer flagged or rejected it, it carries an <code>error</code>, the quote check failed, the mutation violates the schema pattern, or its <code>_reviewed_generation</code> does not match the current <code>extraction_generation</code> (i.e. the record was never reviewed in its current generation &mdash; stamped <code>_review_status = "pending"</code>). The reason is written to <code>_quarantine_reason</code>.</dd>
         <dt>Code</dt>
-        <dd><code>_finalize</code>, <code>_finalize_node</code></dd>
+        <dd><code>mcp_extraction/agent/extraction_agent._finalize</code>, <code>_finalize_node</code></dd>
         <dt>Note</dt>
         <dd>Quarantined records are <b>kept</b> in the run result and the paper row &mdash; they are simply never exported to the dataset. Nothing is silently dropped.</dd>
       </dl>
@@ -855,7 +855,7 @@
           </ul>
         </dd>
         <dt>Code</dt>
-        <dd><code>_decide</code>, <code>_legal_actions</code>, <code>_critique_capped</code>, <code>route_after_decide</code></dd>
+        <dd><code>mcp_extraction/agent/extraction_agent._decide</code>, <code>_legal_actions</code>, <code>_critique_capped</code>, <code>route_after_decide</code></dd>
       </dl>
     </article>
   </div>
@@ -870,7 +870,7 @@
         <dt>Does</dt>
         <dd>Writes the <code>papers</code> row for every paper &mdash; accepted, quarantined, trimmed or failed &mdash; with its status, <code>finish_reason</code>, step count and record counts. This is what makes partial success visible.</dd>
         <dt>Code</dt>
-        <dd><code>app/pipeline/persistence.py</code>, <code>app/pipeline/filestore.py</code></dd>
+        <dd><code>mcp_extraction/pipeline/persistence.py</code>, <code>mcp_extraction/pipeline/filestore.py</code></dd>
       </dl>
     </article>
 
@@ -880,9 +880,9 @@
         <dt>Does</dt>
         <dd>Exports only <code>ACCEPTED</code> papers, and within them skips any record carrying <code>_quarantine_reason</code>. Each row is the dataset's declared fields plus <code>external_id</code>, <code>title</code>, <code>year</code>, <code>doi</code>, <code>record_index</code> and <code>extracted_at</code>. Row ids and keys are remembered so the alignment stage can update them later.</dd>
         <dt>Code</dt>
-        <dd><code>orchestrator._write_dataset</code>, <code>app/pipeline/dataset_store.py</code></dd>
-        <dt>Routes</dt>
-        <dd><code>POST/GET /api/datasets</code> &middot; <code>GET /api/datasets/{name}/records</code> &middot; <code>GET/PUT/DELETE /api/datasets/{name}/alignment-template</code></dd>
+        <dd><code>mcp_extraction/pipeline/orchestrator._write_dataset</code>, <code>mcp_extraction/pipeline/dataset_store.py</code></dd>
+        <dt>MCP tools</dt>
+        <dd><code>create_dataset</code> &middot; <code>list_datasets</code> &middot; <code>get_dataset_records</code></dd>
       </dl>
     </article>
 
@@ -892,9 +892,9 @@
         <dt>Does</dt>
         <dd>Optional and fail-soft. <code>alignment_enabled</code> is tri-state: <code>None</code> means "run if a template exists", <code>False</code> skips, <code>True</code> requires it. The template resolves per-run first, then the dataset default. Records are built only from accepted, non-quarantined rows that have both a mutation and a protein. Reference FASTAs are written to <code>cache/alignment/{run_id}/</code>.</dd>
         <dt>Code</dt>
-        <dd><code>app/pipeline/alignment_stage.py</code>, <code>orchestrator._run_alignment</code></dd>
+        <dd>Alignment is a separate MCP server (<code>mcp_seq_alignment</code>). The extraction server builds <code>ExtractedRecords</code> and calls the <code>run_alignment</code> MCP tool on the alignment server. Template is resolved per-run then dataset default.</dd>
         <dt>Note</dt>
-        <dd>This stage never raises &mdash; a mapper failure is logged and the run still completes with its extraction results intact.</dd>
+        <dd>This stage never raises &mdash; a mapper failure is logged and the run still completes with its extraction results intact. The alignment server can also be called standalone via its own MCP tools: <code>run_alignment</code>, <code>validate_alignment_template</code>, <code>list_alignment_outputs</code>.</dd>
       </dl>
     </article>
 
@@ -902,9 +902,9 @@
       <h4>19. Alignment &mdash; mapper &amp; merge <em>n-mapper &rarr; n-merge &rarr; n-artifacts</em></h4>
       <dl>
         <dt>Does</dt>
-        <dd>Runs <code>MutationMapper</code> with MAFFT plus the NCBI resolver, writes JSON / CSV / log artifacts under <code>output/</code>, then merges each <code>alignment_{column}</code> value back into the run records and the matching dataset rows.</dd>
+        <dd>Runs <code>MutationMapper</code> (<code>mcp_seq_alignment/mapper.py</code>) with MAFFT plus the NCBI resolver, writes JSON / CSV / log artifacts under <code>output/</code>, then merges each <code>alignment_{column}</code> value back into the run records and the matching dataset rows.</dd>
         <dt>Defaults</dt>
-        <dd><code>MAPPER_REQUIRE_IDENTITY=false</code> &middot; <code>MAPPER_MIN_IDENTITY=0.0</code> (identity is informational; set &gt;0 only with <code>MAPPER_REQUIRE_IDENTITY=true</code> to hard-reject) &middot; <code>MAPPER_MIN_COVERAGE=0.85</code> &middot; <code>MAPPER_MAFFT_TIMEOUT=120</code> &middot; <code>MAPPER_NCBI_RETRIES=3</code> &middot; <code>MAPPER_NCBI_CACHE=true</code> &middot; <code>MAPPER_NCBI_OFFLINE=false</code> &middot; <code>MAPPER_LOG_LEVEL=INFO</code> &middot; optional <code>MAFFT_COMMAND</code> (e.g. <code>wsl mafft</code>)</dd>
+        <dd><code>MAPPER_REQUIRE_IDENTITY=false</code> &middot; <code>MAPPER_MIN_IDENTITY=0.0</code> (identity is informational; set &gt;0 only with <code>MAPPER_REQUIRE_IDENTITY=true</code> to hard-reject) &middot; <code>MAPPER_MIN_COVERAGE=0.85</code> &middot; <code>MAPPER_MAFFT_TIMEOUT=120</code> &middot; <code>MAPPER_NCBI_RETRIES=3</code> &middot; <code>MAPPER_NCBI_CACHE=true</code> &middot; <code>MAPPER_NCBI_OFFLINE=false</code> &middot; <code>MAPPER_LOG_LEVEL=INFO</code> &middot; optional <code>MAFFT_COMMAND</code> (e.g. <code>wsl mafft</code>) &middot; <code>NCBI_EMAIL</code> required for NCBI queries</dd>
       </dl>
     </article>
 
@@ -941,7 +941,7 @@
         <dt>Does</dt>
         <dd>Assembles the final <code>RunResult</code> &mdash; accepted and quarantined records, per-paper statuses, dataset name, alignment summary &mdash; and closes the SSE stream. Usage counters <code>llm_calls</code>, <code>llm_tokens</code>, <code>llm_duration_ms</code> and <code>failed_calls</code> are attached; when <code>failed_calls &gt; 0</code> a <code>run/llm_failures</code> warning event is emitted.</dd>
         <dt>Code</dt>
-        <dd><code>orchestrator.execute_run</code>, <code>app/pipeline/events.py</code>, <code>app/llm/client.py</code></dd>
+        <dd><code>mcp_extraction/pipeline/orchestrator.execute_run</code>, <code>mcp_extraction/pipeline/events.py</code>, <code>mcp_extraction/llm/client.py</code></dd>
         <dt>Note</dt>
         <dd><code>LLMClient.chat</code> retries once on a truncated response with <code>max_tokens * 3</code>. Usage accounting and log writes happen in a <code>finally</code> block and are individually guarded, so observability can never mask the real error.</dd>
       </dl>
@@ -951,7 +951,7 @@
   <!-- ================= CONFIG ================= -->
   <div class="section-head">
     <h2>Configuration defaults</h2>
-    <p>Code default from <code>app/config.py</code>, the documented value in <code>.env.example</code>, and what the active <code>.env</code> actually sets. <span style="color:#b45309;font-weight:700">Orange</span> marks drift between code and env; <span style="color:#b91c1c;font-weight:700;text-decoration:line-through">struck-through</span> marks settings no code reads.</p>
+    <p>Code default from <code>mcp_extraction/config.py</code>, the documented value in <code>.env.example</code>, and what the active <code>.env</code> actually sets. <span style="color:#b45309;font-weight:700">Orange</span> marks drift between code and env; <span style="color:#b91c1c;font-weight:700;text-decoration:line-through">struck-through</span> marks settings no code reads. Alignment-specific vars live in <code>mcp_seq_alignment/config.py</code>.</p>
   </div>
 
   <div class="table-wrap">
@@ -1001,7 +1001,7 @@
   <div class="foot">
     <div class="card">
       <h5>Dead settings</h5>
-      <p><code>EXTRACTION_TEXT_LIMIT</code> and <code>THINKING_MAX_TOKENS_BONUS</code> are declared in <code>Settings</code> but never referenced anywhere in <code>app/</code>. <code>AGENT_MAX_JOB_STEPS</code> and <code>AGENT_MIN_CONFIDENCE</code> exist only in <code>.env</code> &mdash; no code reads them, and <code>job_step_count</code> is tracked but never capped.</p>
+      <p><code>EXTRACTION_TEXT_LIMIT</code> and <code>THINKING_MAX_TOKENS_BONUS</code> are declared in <code>Settings</code> but never referenced anywhere in <code>mcp_extraction/</code>. <code>AGENT_MAX_JOB_STEPS</code> and <code>AGENT_MIN_CONFIDENCE</code> exist only in <code>.env</code> &mdash; no code reads them, and <code>job_step_count</code> is tracked but never capped.</p>
     </div>
     <div class="card">
       <h5>LLM call budget</h5>
@@ -1019,7 +1019,7 @@
 
   <footer class="page">
     <span>Windshear &mdash; pipeline flowchart &amp; step reference</span>
-    <span>Generated from <code>app/</code> source &middot; self-contained, no external assets</span>
+    <span>Generated from <code>mcp_extraction/</code> + <code>mcp_seq_alignment/</code> &middot; self-contained, no external assets</span>
   </footer>
 
 </div>
