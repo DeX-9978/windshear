@@ -187,3 +187,50 @@ def test_get_records_error_when_run_in_progress(tmp_path, monkeypatch):
     # status remains "pending" and no papers written
     result = asyncio.get_event_loop().run_until_complete(get_records(run_id, offset=0, limit=10))
     assert "error" in result
+
+
+# ---------------------------------------------------------------------------
+# Task 4: paginate get_run_tsv
+# ---------------------------------------------------------------------------
+
+
+def test_get_run_tsv_paginated(tmp_path, monkeypatch):
+    from mcp_extraction.pipeline import filestore
+    from mcp_extraction.mcp.extraction import get_run_tsv
+
+    monkeypatch.setattr(filestore, "output_root", lambda: tmp_path)
+    _make_disk_run(tmp_path, "tsv001", 5)
+    result = asyncio.get_event_loop().run_until_complete(get_run_tsv("tsv001", offset=0, limit=3))
+    assert "error" not in result
+    lines = result["tsv"].splitlines()
+    assert lines[0].startswith("external_id\t")  # header
+    assert len(lines) == 4  # header + 3 data rows
+    assert result["has_more"] is True
+    assert result["total_records"] == 5
+
+
+def test_get_run_tsv_no_limit_returns_all(tmp_path, monkeypatch):
+    from mcp_extraction.pipeline import filestore
+    from mcp_extraction.mcp.extraction import get_run_tsv
+
+    monkeypatch.setattr(filestore, "output_root", lambda: tmp_path)
+    _make_disk_run(tmp_path, "tsv002", 5)
+    result = asyncio.get_event_loop().run_until_complete(get_run_tsv("tsv002", offset=0, limit=0))
+    assert "error" not in result
+    lines = [l for l in result["tsv"].splitlines() if l]
+    assert len(lines) == 6  # header + 5 data rows
+    assert result["has_more"] is False
+    assert result["total_records"] == 5
+
+
+def test_get_run_tsv_header_present_on_every_page(tmp_path, monkeypatch):
+    from mcp_extraction.pipeline import filestore
+    from mcp_extraction.mcp.extraction import get_run_tsv
+
+    monkeypatch.setattr(filestore, "output_root", lambda: tmp_path)
+    _make_disk_run(tmp_path, "tsv003", 5)
+    result = asyncio.get_event_loop().run_until_complete(get_run_tsv("tsv003", offset=2, limit=2))
+    assert "error" not in result
+    lines = result["tsv"].splitlines()
+    assert lines[0].startswith("external_id\t")  # header always first
+    assert len(lines) == 3  # header + 2 data rows

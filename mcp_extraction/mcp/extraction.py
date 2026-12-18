@@ -411,24 +411,36 @@ def _records_to_tsv(records: list[dict], field_names: list[str]) -> str:
 
 
 @mcp.tool()
-async def get_run_tsv(run_id: str) -> dict[str, Any]:
+async def get_run_tsv(run_id: str, offset: int = 0, limit: int = 0) -> dict[str, Any]:
     """
     Get extraction results as a TSV string with one column per extracted field.
 
-    Returns {run_id, status, tsv} where tsv has a header row followed by one
-    data row per record. Columns: external_id, title, year, doi, record_id,
-    quarantine_reason, reviewer_verdict, reviewer_note, then the extracted
-    fields. All records from accepted papers are returned — quarantined and
-    non-quarantined — so the caller decides how to process them further.
+    Returns {run_id, status, total_records, offset, has_more, tsv, disclaimer}.
+    tsv has a header row followed by data rows. Columns: external_id, title, year, doi,
+    record_id, quarantine_reason, reviewer_verdict, reviewer_note, then extracted fields.
+    All records from accepted papers are returned (quarantined and non-quarantined).
+
+    limit=0 (default) returns all records (backward-compatible). When limit > 0, returns
+    up to limit rows starting at offset; each page includes the header row. When has_more
+    is true, call again with offset += limit to get the next page.
     Poll until status is not 'pending' or 'running'.
     """
     state = registry.get(run_id)
     if state is not None:
         field_names = [f.name for f in state.context.fields]
-        records = persistence.get_clean_records(run_id, field_names)
+        total = persistence.count_clean_records(run_id)
+        if limit > 0:
+            records = persistence.get_clean_records_page(run_id, field_names, offset, limit)
+            has_more = (offset + limit) < total
+        else:
+            records = persistence.get_clean_records(run_id, field_names)
+            has_more = False
         return {
             "run_id": run_id,
             "status": state.result.status.value,
+            "total_records": total,
+            "offset": offset,
+            "has_more": has_more,
             "tsv": _records_to_tsv(records, field_names),
             "disclaimer": EXTRACTION_DISCLAIMER,
         }
@@ -436,6 +448,9 @@ async def get_run_tsv(run_id: str) -> dict[str, Any]:
     run_row = await asyncio.to_thread(persistence.get_run_row, run_id)
     if run_row is None:
         return {"error": f"run {run_id} not found"}
+
+    run_row = await asyncio.to_thread(persistence.infer_run_status, run_id, run_row)
+    run_row.pop("_status_inferred", None)
 
     context_data = run_row.get("context") or {}
     if isinstance(context_data, str):
@@ -445,10 +460,21 @@ async def get_run_tsv(run_id: str) -> dict[str, Any]:
             context_data = {}
     field_names = [f["name"] for f in context_data.get("fields", [])]
 
-    records = await asyncio.to_thread(persistence.get_clean_records, run_id, field_names)
+    total = await asyncio.to_thread(persistence.count_clean_records, run_id)
+    if limit > 0:
+        records = await asyncio.to_thread(
+            persistence.get_clean_records_page, run_id, field_names, offset, limit
+        )
+        has_more = (offset + limit) < total
+    else:
+        records = await asyncio.to_thread(persistence.get_clean_records, run_id, field_names)
+        has_more = False
     return {
         "run_id": run_id,
         "status": run_row.get("status"),
+        "total_records": total,
+        "offset": offset,
+        "has_more": has_more,
         "tsv": _records_to_tsv(records, field_names),
         "disclaimer": EXTRACTION_DISCLAIMER,
     }
