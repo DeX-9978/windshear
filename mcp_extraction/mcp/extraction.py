@@ -28,6 +28,12 @@ from mcp_extraction.pipeline.registry import registry
 
 log = get_logger("mcp.extraction")
 
+EXTRACTION_DISCLAIMER = (
+    "These records were extracted by an AI pipeline and have not been independently "
+    "verified. All extracted data must be reviewed by a qualified human expert before "
+    "use in research, clinical, or decision-making contexts."
+)
+
 
 @asynccontextmanager
 async def _lifespan(server):
@@ -151,34 +157,80 @@ async def run_extraction_pdf(
     return {"run_id": run_id, "status": "pending"}
 
 
+_TERMINAL_STATUSES = {"completed", "partial", "failed", "cancelled"}
+
+
 @mcp.tool()
-async def get_run(run_id: str) -> dict[str, Any]:
+async def get_run(run_id: str, limit: int = 200, offset: int = 0) -> dict[str, Any]:
     """
     Get the result of an extraction run.
 
-    Returns {run_id, status, total_records, total_papers, records: [...]}.
+    Returns {run_id, status, max_papers, total_papers, total_records, failed_fetch_count,
+    offset, has_more, records: [...]}.
+    - max_papers: the article count the user requested (null = no limit set).
+    - total_papers: papers processed in total (includes those that failed full-text fetch).
+    - total_records: data records successfully extracted.
+    - failed_fetch_count: papers whose full text could not be fetched.
+    - limit: max records to return per call (default 200). Use limit=0 for a pure status/count
+      poll with no records returned.
+    - offset: starting index for pagination. When has_more is true, call again with
+      offset += limit to retrieve the next page.
+
+    ALWAYS report results in exactly this two-part format (no more, no less):
+
+    Part 1 — completion line:
+      "Run complete (<run_id>): <max_papers> articles extracted successfully."
+      Use "partial extraction" instead of "extracted successfully" when status == 'partial'.
+      If max_papers is null, omit the article count and write "extraction complete".
+
+    Part 2 — detail line (always include, even on success):
+      "<total_records> records extracted. To reach the target, <total_papers> papers were
+       processed — <failed_fetch_count> failed full-text fetch."
+      If failed_fetch_count is 0, write instead:
+      "<total_records> records extracted from <total_papers> papers."
+
+    Do not add any other sentences, counts, or commentary.
+
     Each record contains literature metadata (external_id, title, year, doi),
-    the extracted fields, and review info (record_id, quarantine_reason,
+    extracted fields, and review info (record_id, quarantine_reason,
     reviewer_verdict, reviewer_note). All records from accepted papers are
     returned — quarantined and non-quarantined — so the caller decides how to
     process them further. Poll until status is 'completed', 'partial',
-    'failed', or 'cancelled'.
+    'failed', or 'cancelled'. When has_more is true, call get_records with
+    increasing offset to retrieve remaining records.
     """
     state = registry.get(run_id)
     if state is not None:
         field_names = [f.name for f in state.context.fields]
-        records = persistence.get_clean_records(run_id, field_names)
+        total = persistence.count_clean_records(run_id)
+        records = (
+            persistence.get_clean_records_page(run_id, field_names, offset, limit)
+            if limit > 0
+            else []
+        )
+        failed_fetch_count = sum(
+            1 for p in state.result.papers if p.status.value == "failed"
+        )
+        has_more = (offset + limit) < total if limit > 0 else total > 0
         return {
             "run_id": run_id,
             "status": state.result.status.value,
-            "total_records": len(records),
+            "max_papers": state.max_papers,
             "total_papers": len(state.result.papers),
+            "total_records": total,
+            "failed_fetch_count": failed_fetch_count,
+            "offset": offset,
+            "has_more": has_more,
             "records": records,
+            "disclaimer": EXTRACTION_DISCLAIMER,
         }
 
     run_row = await asyncio.to_thread(persistence.get_run_row, run_id)
     if run_row is None:
         return {"error": f"run {run_id} not found"}
+
+    run_row = await asyncio.to_thread(persistence.infer_run_status, run_id, run_row)
+    run_row.pop("_status_inferred", None)
 
     context_data = run_row.get("context") or {}
     if isinstance(context_data, str):
@@ -188,13 +240,88 @@ async def get_run(run_id: str) -> dict[str, Any]:
             context_data = {}
     field_names = [f["name"] for f in context_data.get("fields", [])]
 
-    records = await asyncio.to_thread(persistence.get_clean_records, run_id, field_names)
+    total = await asyncio.to_thread(persistence.count_clean_records, run_id)
+    records = (
+        await asyncio.to_thread(
+            persistence.get_clean_records_page, run_id, field_names, offset, limit
+        )
+        if limit > 0
+        else []
+    )
+    has_more = (offset + limit) < total if limit > 0 else total > 0
     return {
         "run_id": run_id,
         "status": run_row.get("status"),
-        "total_records": len(records),
+        "max_papers": run_row.get("max_papers"),
         "total_papers": run_row.get("total_papers", 0),
+        "total_records": total,
+        "failed_fetch_count": run_row.get("total_failed", 0),
+        "offset": offset,
+        "has_more": has_more,
         "records": records,
+        "disclaimer": EXTRACTION_DISCLAIMER,
+    }
+
+
+@mcp.tool()
+async def get_records(run_id: str, offset: int = 0, limit: int = 200) -> dict[str, Any]:
+    """
+    Get a page of extraction records for a completed run.
+
+    Returns {run_id, status, total_records, offset, limit, has_more, records, disclaimer}.
+    Returns {error} if the run is still in progress or not found.
+    Call repeatedly with offset += limit until has_more is false to retrieve all records.
+    """
+    state = registry.get(run_id)
+    if state is not None:
+        status = state.result.status.value
+        if status not in _TERMINAL_STATUSES:
+            return {"error": f"run {run_id} still in progress (status: {status})"}
+        field_names = [f.name for f in state.context.fields]
+        total = persistence.count_clean_records(run_id)
+        records = persistence.get_clean_records_page(run_id, field_names, offset, limit)
+        return {
+            "run_id": run_id,
+            "status": status,
+            "total_records": total,
+            "offset": offset,
+            "limit": limit,
+            "has_more": (offset + limit) < total,
+            "records": records,
+            "disclaimer": EXTRACTION_DISCLAIMER,
+        }
+
+    run_row = await asyncio.to_thread(persistence.get_run_row, run_id)
+    if run_row is None:
+        return {"error": f"run {run_id} not found"}
+
+    run_row = await asyncio.to_thread(persistence.infer_run_status, run_id, run_row)
+    run_row.pop("_status_inferred", None)
+    status = run_row.get("status")
+    if status not in _TERMINAL_STATUSES:
+        return {"error": f"run {run_id} still in progress (status: {status})"}
+
+    context_data = run_row.get("context") or {}
+    if isinstance(context_data, str):
+        try:
+            context_data = json.loads(context_data)
+        except Exception:
+            context_data = {}
+    field_names = [f["name"] for f in context_data.get("fields", [])]
+
+    total = await asyncio.to_thread(persistence.count_clean_records, run_id)
+    records = await asyncio.to_thread(
+        persistence.get_clean_records_page, run_id, field_names, offset, limit
+    )
+    return {
+        "run_id": run_id,
+        "status": status,
+        "total_records": total,
+        "offset": offset,
+        "limit": limit,
+        "has_more": (offset + limit) < total,
+        "records": records,
+        "disclaimer": EXTRACTION_DISCLAIMER,
     }
 
 
@@ -268,7 +395,7 @@ async def get_dataset_records(
     if not await asyncio.to_thread(dataset_store.dataset_exists, name):
         return {"error": f"dataset {name!r} not found"}
     count, records = await asyncio.to_thread(dataset_store.get_records, name, limit, offset)
-    return {"name": name, "count": count, "records": records}
+    return {"name": name, "count": count, "records": records, "disclaimer": EXTRACTION_DISCLAIMER}
 
 
 _META_COLS = ["external_id", "title", "year", "doi"]
@@ -303,6 +430,7 @@ async def get_run_tsv(run_id: str) -> dict[str, Any]:
             "run_id": run_id,
             "status": state.result.status.value,
             "tsv": _records_to_tsv(records, field_names),
+            "disclaimer": EXTRACTION_DISCLAIMER,
         }
 
     run_row = await asyncio.to_thread(persistence.get_run_row, run_id)
@@ -322,6 +450,7 @@ async def get_run_tsv(run_id: str) -> dict[str, Any]:
         "run_id": run_id,
         "status": run_row.get("status"),
         "tsv": _records_to_tsv(records, field_names),
+        "disclaimer": EXTRACTION_DISCLAIMER,
     }
 
 
