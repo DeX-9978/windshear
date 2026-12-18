@@ -311,15 +311,24 @@ def get_clean_records(run_id: str, field_names: list[str]) -> list[dict]:
 
 
 def count_clean_records(run_id: str) -> int:
-    """Count records from accepted papers using pre-computed verdict columns."""
+    """Count records from accepted papers by parsing the records JSON column.
+
+    Counts all records regardless of reviewer verdict so the total always
+    agrees with get_clean_records (which also returns all records from
+    accepted papers, including those with no verdict assigned).
+    """
     rows = get_paper_rows(run_id)
-    return sum(
-        row.get("records_accepted", 0)
-        + row.get("records_flagged", 0)
-        + row.get("records_rejected", 0)
-        for row in rows
-        if row.get("status") == "accepted"
-    )
+    total = 0
+    for row in rows:
+        if row.get("status") != "accepted":
+            continue
+        raw = row.get("records")
+        if raw:
+            try:
+                total += len(json.loads(raw))
+            except (ValueError, TypeError):
+                pass
+    return total
 
 
 _TERMINAL_STATUSES = {"completed", "partial", "failed", "cancelled"}

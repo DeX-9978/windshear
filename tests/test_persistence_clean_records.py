@@ -341,3 +341,25 @@ def test_get_clean_records_page_offset_beyond_end(tmp_path, monkeypatch):
     _make_accepted_run(tmp_path, monkeypatch, "page003", 1)
     page = persistence.get_clean_records_page("page003", ["mutation"], offset=100, limit=50)
     assert page == []
+
+
+def test_count_clean_records_includes_records_with_no_verdict(tmp_path, monkeypatch):
+    """count_clean_records must agree with get_clean_records even for records lacking a verdict."""
+    from mcp_extraction.pipeline import filestore, persistence
+    from mcp_extraction.models import PaperResult, PaperStatus
+
+    monkeypatch.setattr(filestore, "output_root", lambda: tmp_path)
+    run_id = "cnt_noverd"
+    persistence.create_run_row(run_id, input_type="query", query="q", context={}, dataset_name=None)
+    pr = PaperResult(
+        external_id="pubmed:1",
+        status=PaperStatus.ACCEPTED,
+        records=[
+            {"record_id": "r1", "_reviewer_verdict": "accept", "mutation": "H274Y"},
+            {"record_id": "r2", "mutation": "E119V"},  # no _reviewer_verdict
+        ],
+    )
+    persistence.write_paper_row(run_id, pr)
+    count = persistence.count_clean_records(run_id)
+    full = persistence.get_clean_records(run_id, ["mutation"])
+    assert count == len(full)  # must be 2, not 1
