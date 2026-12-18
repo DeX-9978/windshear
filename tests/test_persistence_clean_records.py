@@ -6,6 +6,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
+import pytest
+
 
 def _make_paper_row(external_id, title, year, doi, status, records):
     return {
@@ -191,3 +193,101 @@ def test_get_clean_records_null_and_blank_fields_become_not_defined():
     finally:
         filestore.output_root = orig
         shutil.rmtree(root, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Task 1: count_clean_records and infer_run_status
+# ---------------------------------------------------------------------------
+
+
+def test_count_clean_records_matches_get_clean_records(tmp_path, monkeypatch):
+    from mcp_extraction.pipeline import filestore, persistence
+    from mcp_extraction.models import PaperResult, PaperStatus
+
+    monkeypatch.setattr(filestore, "output_root", lambda: tmp_path)
+    run_id = "cnt001"
+    persistence.create_run_row(run_id, input_type="query", query="q", context={}, dataset_name=None)
+    pr = PaperResult(
+        external_id="pubmed:1",
+        status=PaperStatus.ACCEPTED,
+        records=[
+            {"record_id": "r1", "_reviewer_verdict": "accept", "mutation": "H274Y"},
+            {"record_id": "r2", "_reviewer_verdict": "flag", "mutation": "E119V"},
+        ],
+    )
+    persistence.write_paper_row(run_id, pr)
+    assert persistence.count_clean_records(run_id) == len(
+        persistence.get_clean_records(run_id, ["mutation"])
+    )
+
+
+def test_infer_run_status_leaves_terminal_unchanged(tmp_path, monkeypatch):
+    from mcp_extraction.pipeline import filestore, persistence
+
+    monkeypatch.setattr(filestore, "output_root", lambda: tmp_path)
+    run_id = "inf_term"
+    persistence.create_run_row(run_id, input_type="query", query="q", context={}, dataset_name=None)
+    for status in ("completed", "partial", "failed", "cancelled"):
+        row = {"run_id": run_id, "status": status}
+        result = persistence.infer_run_status(run_id, row)
+        assert result["status"] == status
+        assert "_status_inferred" not in result
+
+
+def test_infer_run_status_all_succeeded(tmp_path, monkeypatch):
+    from mcp_extraction.pipeline import filestore, persistence
+    from mcp_extraction.models import PaperResult, PaperStatus
+
+    monkeypatch.setattr(filestore, "output_root", lambda: tmp_path)
+    run_id = "inf001"
+    persistence.create_run_row(run_id, input_type="query", query="q", context={}, dataset_name=None)
+    pr = PaperResult(
+        external_id="pubmed:1",
+        status=PaperStatus.ACCEPTED,
+        records=[{"record_id": "r1", "_reviewer_verdict": "accept", "mutation": "H274Y"}],
+    )
+    persistence.write_paper_row(run_id, pr)
+    row = {"run_id": run_id, "status": "extracting", "max_papers": None}
+    result = persistence.infer_run_status(run_id, row)
+    assert result["status"] == "completed"
+    assert result["total_papers"] == 1
+    assert result["total_failed"] == 0
+    assert result["_status_inferred"] is True
+
+
+def test_infer_run_status_some_failed(tmp_path, monkeypatch):
+    from mcp_extraction.pipeline import filestore, persistence
+    from mcp_extraction.models import PaperResult, PaperStatus
+
+    monkeypatch.setattr(filestore, "output_root", lambda: tmp_path)
+    run_id = "inf002"
+    persistence.create_run_row(run_id, input_type="query", query="q", context={}, dataset_name=None)
+    for eid, st in [("pubmed:1", PaperStatus.ACCEPTED), ("pubmed:2", PaperStatus.FAILED)]:
+        persistence.write_paper_row(
+            run_id,
+            PaperResult(
+                external_id=eid,
+                status=st,
+                records=(
+                    [{"record_id": "r1", "_reviewer_verdict": "accept", "mutation": "X"}]
+                    if st == PaperStatus.ACCEPTED
+                    else []
+                ),
+            ),
+        )
+    row = {"run_id": run_id, "status": "extracting", "max_papers": None}
+    result = persistence.infer_run_status(run_id, row)
+    assert result["status"] == "partial"
+    assert result["total_failed"] == 1
+
+
+def test_infer_run_status_no_papers_returns_unchanged(tmp_path, monkeypatch):
+    from mcp_extraction.pipeline import filestore, persistence
+
+    monkeypatch.setattr(filestore, "output_root", lambda: tmp_path)
+    run_id = "inf003"
+    persistence.create_run_row(run_id, input_type="query", query="q", context={}, dataset_name=None)
+    row = {"run_id": run_id, "status": "ranking", "max_papers": 5}
+    result = persistence.infer_run_status(run_id, row)
+    assert result["status"] == "ranking"
+    assert "_status_inferred" not in result

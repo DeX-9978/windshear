@@ -84,6 +84,7 @@ def create_run_row(
     query: str | None,
     context: dict,
     dataset_name: str | None,
+    max_papers: int | None = None,
 ) -> None:
     from mcp_extraction.models import now_iso
 
@@ -96,6 +97,7 @@ def create_run_row(
             "query": query,
             "context": context,
             "dataset_name": dataset_name,
+            "max_papers": max_papers,
             "created_at": now_iso(),
         },
     )
@@ -106,6 +108,7 @@ def update_run_row(run_id: str, **fields) -> None:
         "status",
         "reformulated_query",
         "domain",
+        "max_papers",
         "total_papers",
         "total_records",
         "total_records_accepted",
@@ -304,6 +307,51 @@ def get_clean_records(run_id: str, field_names: list[str]) -> list[dict]:
                 value = record.get(name)
                 flat[name] = value if value not in (None, "") else NOT_DEFINED_SENTINEL
             result.append(flat)
+    return result
+
+
+def count_clean_records(run_id: str) -> int:
+    """Count records from accepted papers using pre-computed verdict columns."""
+    rows = get_paper_rows(run_id)
+    return sum(
+        row.get("records_accepted", 0)
+        + row.get("records_flagged", 0)
+        + row.get("records_rejected", 0)
+        for row in rows
+        if row.get("status") == "accepted"
+    )
+
+
+_TERMINAL_STATUSES = {"completed", "partial", "failed", "cancelled"}
+
+
+def infer_run_status(run_id: str, run_row: dict) -> dict:
+    """Re-derive terminal status from papers.tsv when run.json was left non-terminal by a crash.
+
+    Returns run_row unchanged if status is already terminal. Never writes to disk.
+    Adds _status_inferred=True only when the status was actually re-derived.
+    """
+    if run_row.get("status") in _TERMINAL_STATUSES:
+        return run_row
+    rows = get_paper_rows(run_id)
+    if not rows:
+        return run_row
+    total = len(rows)
+    failed = sum(1 for r in rows if r.get("status") == "failed")
+    succeeded = total - failed
+    max_papers = run_row.get("max_papers")
+    if failed >= total:
+        inferred = "failed"
+    elif failed > 0:
+        inferred = "completed" if (max_papers and succeeded >= max_papers) else "partial"
+    else:
+        inferred = "completed"
+    result = dict(run_row)
+    result["status"] = inferred
+    result["total_papers"] = total
+    result["total_failed"] = failed
+    result["total_records"] = count_clean_records(run_id)
+    result["_status_inferred"] = True
     return result
 
 
