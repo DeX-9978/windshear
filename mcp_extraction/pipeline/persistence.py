@@ -355,6 +355,14 @@ def infer_run_status(run_id: str, run_row: dict) -> dict:
     return result
 
 
+def get_clean_records_page(
+    run_id: str, field_names: list[str], offset: int, limit: int
+) -> list[dict]:
+    """Return a slice of clean records starting at offset, up to limit items."""
+    all_records = get_clean_records(run_id, field_names)
+    return all_records[offset : offset + limit]
+
+
 def get_event_rows(run_id: str, since: int = 0) -> list[dict]:
     text = filestore.read_run_file(run_id, "events.jsonl")
     if not text:

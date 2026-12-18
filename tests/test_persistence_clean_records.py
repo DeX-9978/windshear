@@ -291,3 +291,53 @@ def test_infer_run_status_no_papers_returns_unchanged(tmp_path, monkeypatch):
     result = persistence.infer_run_status(run_id, row)
     assert result["status"] == "ranking"
     assert "_status_inferred" not in result
+
+
+# ---------------------------------------------------------------------------
+# Task 2: get_clean_records_page
+# ---------------------------------------------------------------------------
+
+
+def _make_accepted_run(tmp_path, monkeypatch, run_id: str, n_records: int):
+    from mcp_extraction.pipeline import filestore, persistence
+    from mcp_extraction.models import PaperResult, PaperStatus
+
+    monkeypatch.setattr(filestore, "output_root", lambda: tmp_path)
+    persistence.create_run_row(run_id, input_type="query", query="q", context={}, dataset_name=None)
+    pr = PaperResult(
+        external_id="pubmed:1",
+        status=PaperStatus.ACCEPTED,
+        records=[
+            {"record_id": f"r{i}", "_reviewer_verdict": "accept", "mutation": f"M{i}"}
+            for i in range(n_records)
+        ],
+    )
+    persistence.write_paper_row(run_id, pr)
+
+
+def test_get_clean_records_page_first_page(tmp_path, monkeypatch):
+    from mcp_extraction.pipeline import persistence
+
+    _make_accepted_run(tmp_path, monkeypatch, "page001", 5)
+    page = persistence.get_clean_records_page("page001", ["mutation"], offset=0, limit=3)
+    assert len(page) == 3
+    assert page[0]["mutation"] == "M0"
+    assert page[2]["mutation"] == "M2"
+
+
+def test_get_clean_records_page_second_page(tmp_path, monkeypatch):
+    from mcp_extraction.pipeline import persistence
+
+    _make_accepted_run(tmp_path, monkeypatch, "page002", 5)
+    page = persistence.get_clean_records_page("page002", ["mutation"], offset=3, limit=3)
+    assert len(page) == 2
+    assert page[0]["mutation"] == "M3"
+    assert page[1]["mutation"] == "M4"
+
+
+def test_get_clean_records_page_offset_beyond_end(tmp_path, monkeypatch):
+    from mcp_extraction.pipeline import persistence
+
+    _make_accepted_run(tmp_path, monkeypatch, "page003", 1)
+    page = persistence.get_clean_records_page("page003", ["mutation"], offset=100, limit=50)
+    assert page == []
