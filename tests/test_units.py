@@ -698,7 +698,9 @@ def test_filestore_dataset_roundtrip():
 
     root = Path(tempfile.mkdtemp())
     original = filestore.output_root
+    original_datasets = filestore.datasets_root
     filestore.output_root = lambda: root
+    filestore.datasets_root = lambda: root
     try:
         dataset_store.create_dataset(
             DatasetCreate(
@@ -733,6 +735,7 @@ def test_filestore_dataset_roundtrip():
         assert rows[0]["year"] == "2009"
     finally:
         filestore.output_root = original
+        filestore.datasets_root = original_datasets
         shutil.rmtree(root, ignore_errors=True)
 
 

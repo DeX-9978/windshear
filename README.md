@@ -170,6 +170,9 @@ Cooperative cancel of an in-progress run.
 ### `create_dataset` / `list_datasets` / `get_dataset_records`
 Manage persistent named datasets that runs can append to.
 
+Dataset TSV columns: extracted field names (sanitized) + `external_id`, `title`, `year`, `doi`, `record_index`, `extracted_at`, `reviewer_verdict`, `reviewer_note`.
+Only accepted (non-quarantined) records are written; reviewer verdict and note are included so downstream consumers can filter or audit flagged records.
+
 ---
 
 ## Alignment server — MCP tools
@@ -239,20 +242,28 @@ Test files:
 ## Output files
 
 ```
-output/
-├── <run_id>.zip                     # archived run (run.json, papers.tsv, events.jsonl, agent_steps.jsonl)
-├── datasets/
-│   ├── <name>.tsv                   # accumulated dataset records
-│   └── <name>.meta.json             # dataset schema + metadata
-├── mapping_<job>_<timestamp>.json   # alignment results (full detail)
-└── mapping_<job>_<timestamp>.csv    # alignment results (flat CSV)
+output/                            # extracted dataset TSVs (flat)
+├── <name>.tsv                     # accumulated dataset records (fields + reviewer_verdict/note + metadata)
+├── <name>.meta.json               # dataset schema + metadata
+└── <run_id>.tsv                   # per-run clean-records export
+
+output_log/                        # extraction run archives
+└── <run_id>.zip                   # run.json, papers.tsv, events.jsonl, agent_steps.jsonl
+
+output_alignments/                 # sequence alignment results
+├── mapping_<job>_<timestamp>.json # alignment results (full detail)
+└── mapping_<job>_<timestamp>.csv  # alignment results (flat CSV)
 
 logs/
-├── extraction/                      # extraction server logs
-├── agent/                           # per-run agent step logs
+├── extraction/                    # extraction server logs
+├── agent/                         # per-run agent step logs
 └── sequence_alignment/
-    └── alignment.log                # cumulative alignment log
+    └── alignment.log              # cumulative alignment log
 ```
+
+`output/` and `output_log/` are swept after `EVENT_RETENTION_DAYS` (default 30).
+Alignment outputs in `output_alignments/` are never combined with extraction
+outputs.
 
 ---
 

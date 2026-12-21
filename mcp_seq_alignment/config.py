@@ -180,7 +180,7 @@ class MapperConfig:
 
     # --- paths -----------------------------------------------------------
     cache_dir: Path = field(default_factory=lambda: BASE_DIR / "cache" / "ncbi")
-    output_dir: Path = field(default_factory=lambda: BASE_DIR / "output")
+    output_dir: Path = field(default_factory=lambda: BASE_DIR / "output_alignments")
     log_dir: Path = field(default_factory=lambda: BASE_DIR / "logs" / "sequence_alignment")
 
     # --- aligner ---------------------------------------------------------
@@ -221,7 +221,7 @@ class MapperConfig:
 
         return cls(
             cache_dir=Path(_env_str("MAPPER_CACHE_DIR", str(BASE_DIR / "cache" / "ncbi")) or ""),
-            output_dir=Path(_env_str("MAPPER_OUTPUT_DIR", str(BASE_DIR / "output")) or ""),
+            output_dir=Path(_env_str("MAPPER_OUTPUT_DIR", str(BASE_DIR / "output_alignments")) or ""),
             log_dir=Path(_env_str("MAPPER_LOG_DIR", str(BASE_DIR / "logs" / "sequence_alignment")) or ""),
             mafft_command=_env_str("MAFFT_COMMAND", "wsl mafft") or "wsl mafft",
             mafft_timeout_s=_env_int("MAPPER_MAFFT_TIMEOUT", 120),

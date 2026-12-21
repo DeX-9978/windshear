@@ -1,16 +1,18 @@
 """File-based storage: TSV/JSONL run artifacts, dataset files, zip-at-completion.
 
 Layout (no database):
-    output/<run_id>/            live during a run
+    output_log/<run_id>/        live during a run
         run.json                run status/totals (rewritten on update)
         papers.tsv              one row per paper
         events.jsonl            one JSON object per line (line number = event id)
         agent_steps.jsonl       one JSON object per line
-    output/<run_id>.zip         zipped + loose dir removed at terminal state
-    output/datasets/<name>.tsv  extraction rows (+ alignment_* columns)
-    output/datasets/<name>.meta.json
+    output_log/<run_id>.zip     zipped + loose dir removed at terminal state
+    output/<name>.tsv           extracted dataset rows (+ alignment_* columns)
+    output/<name>.meta.json
 
-LLM prompt/response transcripts live in logs/agent/<run_id>.log (LLMClient).
+output_log/ (run archives) and output/ (extracted TSVs) are both swept after
+EVENT_RETENTION_DAYS (default 30). LLM prompt/response transcripts live in
+logs/agent/<run_id>.log (LLMClient).
 """
 
 from __future__ import annotations
@@ -55,6 +57,12 @@ def unescape_tsv(value: str) -> str:
 
 
 def output_root() -> Path:
+    """Root for extraction run archives (run dirs + zips)."""
+    return Path(settings.log_dir).parent / "output_log"
+
+
+def datasets_root() -> Path:
+    """Root for extracted dataset TSVs (flat: <name>.tsv + <name>.meta.json)."""
     return Path(settings.log_dir).parent / "output"
 
 
@@ -63,7 +71,7 @@ def run_dir(run_id: str) -> Path:
 
 
 def datasets_dir() -> Path:
-    return output_root() / "datasets"
+    return datasets_root()
 
 
 def dataset_tsv_path(name: str) -> Path:
@@ -76,6 +84,11 @@ def dataset_meta_path(name: str) -> Path:
 
 def run_zip_path(run_id: str) -> Path:
     return output_root() / f"{run_id}.zip"
+
+
+def run_tsv_path(run_id: str) -> Path:
+    """Path for a per-run TSV export (output/<run_id>.tsv)."""
+    return datasets_root() / f"{run_id}.tsv"
 
 
 def _ensure_dir(path: Path) -> None:
@@ -205,23 +218,21 @@ def delete_run(run_id: str) -> None:
 
 
 def sweep_old_runs(retention_days: int) -> None:
-    """Delete run zips (and any stray live dirs) older than the retention window."""
+    """Delete run archives and extracted dataset files older than the retention window."""
     if retention_days <= 0:
-        return
-    root = output_root()
-    if not root.is_dir():
         return
     now = time.time()
     max_age = retention_days * 86400
-    for entry in root.iterdir():
-        if entry.name == "datasets":
+    for root in (output_root(), datasets_root()):
+        if not root.is_dir():
             continue
-        try:
-            age = now - entry.stat().st_mtime
-        except OSError:
-            continue
-        if age > max_age:
-            if entry.is_dir():
-                shutil.rmtree(entry, ignore_errors=True)
-            else:
-                entry.unlink(missing_ok=True)
+        for entry in root.iterdir():
+            try:
+                age = now - entry.stat().st_mtime
+            except OSError:
+                continue
+            if age > max_age:
+                if entry.is_dir():
+                    shutil.rmtree(entry, ignore_errors=True)
+                else:
+                    entry.unlink(missing_ok=True)

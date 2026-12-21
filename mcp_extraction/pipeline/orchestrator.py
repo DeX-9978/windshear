@@ -42,6 +42,7 @@ async def execute_run(state: RunState) -> None:
             query=state.query,
             context=state.context.model_dump(),
             dataset_name=state.dataset_name,
+            max_papers=state.max_papers,
         )
         await state.emitter.emit(
             "run", "start", f"run started ({state.input_type})", context={"goal": state.context.goal}
@@ -140,6 +141,7 @@ async def execute_run(state: RunState) -> None:
             raise _Cancelled()
 
         await _write_dataset(state)
+        await _write_run_tsv(state)
 
         state.result.completed_at = now_iso()
         state.result.duration_ms = int((time.monotonic() - started) * 1000)
@@ -610,6 +612,21 @@ async def _validate_pdf_papers(state: RunState) -> None:
             )
 
 
+async def _write_run_tsv(state: RunState) -> None:
+    """Write clean records to output/<run_id>.tsv for MCP resource access."""
+    field_names = [f.name for f in state.context.fields]
+    records = await asyncio.to_thread(persistence.get_clean_records, state.run_id, field_names)
+    if not records:
+        return
+    _meta = ["external_id", "title", "year", "doi"]
+    _review = ["record_id", "quarantine_reason", "reviewer_verdict", "reviewer_note"]
+    cols = _meta + _review + field_names
+    rows = [[rec.get(c) for c in cols] for rec in records]
+    path = filestore.run_tsv_path(state.run_id)
+    await asyncio.to_thread(filestore.write_tsv, path, cols, rows)
+    log.info("wrote run TSV run_id=%s records=%d", state.run_id, len(records))
+
+
 async def _write_dataset(state: RunState) -> None:
     if not state.dataset_name:
         return
@@ -643,6 +660,8 @@ async def _write_dataset(state: RunState) -> None:
             row["doi"] = paper.doi
             row["record_index"] = index
             row["extracted_at"] = now_iso()
+            row["reviewer_verdict"] = record.get("_reviewer_verdict")
+            row["reviewer_note"] = record.get("_reviewer_note")
             rows.append(row)
     if not rows:
         log.info("no accepted records to write to dataset %s", state.dataset_name)

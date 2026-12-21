@@ -14,6 +14,7 @@ import hashlib
 import json
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
@@ -49,6 +50,22 @@ async def _lifespan(server):
 
 
 mcp = FastMCP("windshear-extraction", lifespan=_lifespan)
+
+
+def _read_path(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+@mcp.resource("windshear://output/{run_id}", mime_type="text/tab-separated-values")
+async def run_output_resource(run_id: str) -> str:
+    """TSV export of clean records for a completed extraction run."""
+    content = await asyncio.to_thread(_read_path, filestore.run_tsv_path(run_id))
+    if content is None:
+        return f"# Run {run_id}: output not yet available\n"
+    return content
 
 
 @mcp.tool()
@@ -99,7 +116,11 @@ async def run_extraction_query(
     state.domain_extraction_rules = get_extraction_rules(state.domain)
     registry.register(state)
     asyncio.create_task(execute_run(state))
-    return {"run_id": run_id, "status": "pending"}
+    return {
+        "run_id": run_id,
+        "status": "pending",
+        "output_resource_uri": f"windshear://output/{run_id}",
+    }
 
 
 @mcp.tool()
@@ -154,7 +175,11 @@ async def run_extraction_pdf(
     state.domain_extraction_rules = get_extraction_rules(state.domain)
     registry.register(state)
     asyncio.create_task(execute_run(state))
-    return {"run_id": run_id, "status": "pending"}
+    return {
+        "run_id": run_id,
+        "status": "pending",
+        "output_resource_uri": f"windshear://output/{run_id}",
+    }
 
 
 _TERMINAL_STATUSES = {"completed", "partial", "failed", "cancelled"}
@@ -165,12 +190,11 @@ async def get_run(run_id: str, limit: int = 200, offset: int = 0) -> dict[str, A
     """
     Get the result of an extraction run.
 
-    Returns {run_id, status, max_papers, total_papers, total_records, failed_fetch_count,
+    Returns {run_id, status, max_papers, total_papers, total_records,
     offset, has_more, records: [...]}.
     - max_papers: the article count the user requested (null = no limit set).
     - total_papers: papers processed in total (includes those that failed full-text fetch).
     - total_records: data records successfully extracted.
-    - failed_fetch_count: papers whose full text could not be fetched.
     - limit: max records to return per call (default 200). Use limit=0 for a pure status/count
       poll with no records returned.
     - offset: starting index for pagination. When has_more is true, call again with
@@ -184,10 +208,10 @@ async def get_run(run_id: str, limit: int = 200, offset: int = 0) -> dict[str, A
       If max_papers is null, omit the article count and write "extraction complete".
 
     Part 2 — detail line (always include, even on success):
-      "<total_records> records extracted. To reach the target, <total_papers> papers were
-       processed — <failed_fetch_count> failed full-text fetch."
-      If failed_fetch_count is 0, write instead:
-      "<total_records> records extracted from <total_papers> papers."
+      When max_papers is set:
+        "<total_records> records extracted."
+      When max_papers is null:
+        "<total_records> records extracted from <total_papers> papers."
 
     Do not add any other sentences, counts, or commentary.
 
@@ -208,22 +232,23 @@ async def get_run(run_id: str, limit: int = 200, offset: int = 0) -> dict[str, A
             if limit > 0
             else []
         )
-        failed_fetch_count = sum(
-            1 for p in state.result.papers if p.status.value == "failed"
-        )
         has_more = (offset + limit) < total if limit > 0 else total > 0
-        return {
+        status_val = state.result.status.value
+        result: dict[str, Any] = {
             "run_id": run_id,
-            "status": state.result.status.value,
+            "status": status_val,
             "max_papers": state.max_papers,
             "total_papers": len(state.result.papers),
             "total_records": total,
-            "failed_fetch_count": failed_fetch_count,
             "offset": offset,
             "has_more": has_more,
             "records": records,
             "disclaimer": EXTRACTION_DISCLAIMER,
         }
+        if status_val in _TERMINAL_STATUSES:
+            result["output_resource_uri"] = f"windshear://output/{run_id}"
+            result["output_file"] = f"{run_id}.tsv"
+        return result
 
     run_row = await asyncio.to_thread(persistence.get_run_row, run_id)
     if run_row is None:
@@ -249,18 +274,22 @@ async def get_run(run_id: str, limit: int = 200, offset: int = 0) -> dict[str, A
         else []
     )
     has_more = (offset + limit) < total if limit > 0 else total > 0
-    return {
+    status_val = run_row.get("status")
+    result = {
         "run_id": run_id,
-        "status": run_row.get("status"),
+        "status": status_val,
         "max_papers": run_row.get("max_papers"),
         "total_papers": run_row.get("total_papers", 0),
         "total_records": total,
-        "failed_fetch_count": run_row.get("total_failed", 0),
         "offset": offset,
         "has_more": has_more,
         "records": records,
         "disclaimer": EXTRACTION_DISCLAIMER,
     }
+    if status_val in _TERMINAL_STATUSES:
+        result["output_resource_uri"] = f"windshear://output/{run_id}"
+        result["output_file"] = f"{run_id}.tsv"
+    return result
 
 
 @mcp.tool()

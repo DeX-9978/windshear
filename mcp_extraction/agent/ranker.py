@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 from mcp_extraction.domain.domains import domain_block
 from mcp_extraction.llm import parsers
 from mcp_extraction.llm.client import LLMClient, messages_from
@@ -9,29 +11,19 @@ from mcp_extraction.pipeline.state import RunState
 
 log = get_logger("agent.ranker")
 
+# Max papers per single LLM ranking call.  At ~1 200 chars per abstract this
+# keeps the prompt well under typical context-window limits.
+_RANK_BATCH_SIZE = 50
 
-async def rank_papers(
+
+async def _rank_one_batch(
     client: LLMClient,
     state: RunState,
     candidates: list[Paper],
     target: int,
+    batch_label: str = "",
 ) -> list[Paper]:
-    """ONE LLM call to rank the search pool (not part of agent step budgets).
-
-    Returns up to `target` papers, most-relevant first.
-    Fallback: first `target` candidates in pool order, with a warn event.
-    """
-    if not candidates:
-        log.info("rank skipped: empty candidate pool")
-        return []
-    if len(candidates) < target:
-        log.info(
-            "rank skipped: pool=%d <= target=%d, keeping all", len(candidates), target
-        )
-        return list(candidates)
-
-    log.info("rank start pool=%d target=%d", len(candidates), target)
-
+    """Single LLM call that ranks `candidates` and returns up to `target` papers."""
     knowledge = state.domain_knowledge
     system = domain_block(knowledge)
     pool_lines = []
@@ -41,9 +33,10 @@ async def rank_papers(
             f"{index}. external_id='{paper.external_id}' title='{paper.title}'\n"
             f"   abstract: {abstract}"
         )
+    label = f" {batch_label}" if batch_label else ""
     user = (
-        "You are ranking a pool of candidate papers by title and abstract only (no full text yet) for\n"
-        "relevance to the extraction goal below.\n\n"
+        f"You are ranking a pool of candidate papers{label} by title and abstract only "
+        "(no full text yet) for\nrelevance to the extraction goal below.\n\n"
         f"End goal for this extraction: {state.context.goal}\n"
         f"User query: {state.query}\n\n"
         f"Candidate pool ({len(candidates)} papers):\n"
@@ -70,11 +63,10 @@ async def rank_papers(
         if not isinstance(selected, list):
             raise ValueError("selected is not a list")
     except ValueError as exc:
-        log.warning("rank response unparseable: %s; falling back to pool order", exc)
+        log.warning("rank%s response unparseable: %s; keeping batch in pool order", label, exc)
         await state.emitter.emit(
-            "rank",
-            "warn",
-            "ranker response unparseable; falling back to first candidates",
+            "rank", "warn",
+            f"ranker{label} response unparseable; keeping batch in pool order",
         )
         return list(candidates[:target])
 
@@ -91,33 +83,107 @@ async def rank_papers(
         ranked.append(paper)
         if len(ranked) >= target:
             break
-    if not ranked:
-        note = str(obj.get("rejected_note") or "").strip()
-        log.warning("rank rejected every candidate: %s", note or "(no note)")
-        await state.emitter.emit(
-            "rank",
-            "warn",
-            "ranker rejected every candidate paper"
-            + (f": {note}" if note else ""),
+    return ranked
+
+
+async def rank_papers(
+    client: LLMClient,
+    state: RunState,
+    candidates: list[Paper],
+    target: int,
+) -> list[Paper]:
+    """Rank the search pool, returning up to `target` papers most-relevant first.
+
+    For large pools (> _RANK_BATCH_SIZE) uses a two-pass approach:
+      1. Rank each batch of _RANK_BATCH_SIZE papers, over-selecting per batch.
+      2. Re-rank the combined batch winners to produce the final ordered list.
+
+    Fallback: first `target` candidates in pool order, with a warn event.
+    """
+    if not candidates:
+        log.info("rank skipped: empty candidate pool")
+        return []
+    if len(candidates) <= target:
+        log.info(
+            "rank skipped: pool=%d <= target=%d, keeping all", len(candidates), target
         )
+        return list(candidates)
+
+    log.info("rank start pool=%d target=%d", len(candidates), target)
+
+    # --- single-batch fast path ---
+    if len(candidates) <= _RANK_BATCH_SIZE:
+        ranked = await _rank_one_batch(client, state, candidates, target)
+        return await _finalise(ranked, candidates, target, state)
+
+    # --- multi-batch path ---
+    # Over-select from each batch so good papers aren't dropped before the
+    # final pass.  Aim for 2× the final target spread across all batches,
+    # but always keep at least 1 paper per batch.
+    num_batches = math.ceil(len(candidates) / _RANK_BATCH_SIZE)
+    per_batch_target = max(1, math.ceil(target * 2 / num_batches))
+
+    log.info(
+        "rank batched: pool=%d batches=%d per_batch_target=%d",
+        len(candidates), num_batches, per_batch_target,
+    )
+    await state.emitter.emit(
+        "rank", "info",
+        f"ranking {len(candidates)}-paper pool in {num_batches} batches",
+    )
+
+    batch_winners: list[Paper] = []
+    seen: set[str] = set()
+    for i in range(num_batches):
+        batch = candidates[i * _RANK_BATCH_SIZE : (i + 1) * _RANK_BATCH_SIZE]
+        label = f"(batch {i + 1}/{num_batches})"
+        winners = await _rank_one_batch(
+            client, state, batch, per_batch_target, batch_label=label
+        )
+        for p in winners:
+            if p.external_id not in seen:
+                seen.add(p.external_id)
+                batch_winners.append(p)
+        log.info("rank %s: selected %d", label, len(winners))
+
+    # Final re-rank pass on the combined batch winners
+    if len(batch_winners) <= target:
+        # All winners fit — sort pass unnecessary, return them directly.
+        log.info("rank final: %d winners <= target %d, skipping re-rank", len(batch_winners), target)
+        return await _finalise(batch_winners, candidates, target, state)
+
+    log.info("rank final re-rank: pool=%d target=%d", len(batch_winners), target)
+    await state.emitter.emit(
+        "rank", "info",
+        f"final re-rank of {len(batch_winners)} batch winners → top {target}",
+    )
+    ranked = await _rank_one_batch(client, state, batch_winners, target, batch_label="(final)")
+    return await _finalise(ranked, candidates, target, state)
+
+
+async def _finalise(
+    ranked: list[Paper],
+    candidates: list[Paper],
+    target: int,
+    state: RunState,
+) -> list[Paper]:
+    """Pad with pool-order candidates if the ranker under-selected, then log."""
+    if not ranked:
+        log.warning("rank returned no papers")
+        await state.emitter.emit("rank", "warn", "ranker rejected every candidate paper")
         return []
     if len(ranked) < target:
-        log.warning(
-            "rank selected only %d of %d; padding from pool order", len(ranked), target
-        )
+        log.warning("rank selected only %d of %d; padding from pool order", len(ranked), target)
         await state.emitter.emit(
-            "rank",
-            "warn",
+            "rank", "warn",
             f"ranker selected only {len(ranked)} of {target}; padding from pool order",
         )
+        seen = {p.external_id for p in ranked}
         for paper in candidates:
             if len(ranked) >= target:
                 break
-            if paper not in ranked:
+            if paper.external_id not in seen:
                 ranked.append(paper)
-    log.info(
-        "rank done selected=%d ids=%s",
-        len(ranked),
-        [p.external_id for p in ranked],
-    )
+                seen.add(paper.external_id)
+    log.info("rank done selected=%d", len(ranked))
     return ranked

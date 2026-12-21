@@ -1,11 +1,11 @@
 """File-based run persistence (no database).
 
 Layout (see app/pipeline/filestore.py):
-    output/<run_id>/run.json           run status/totals (rewritten on update)
-    output/<run_id>/papers.tsv         one row per paper
-    output/<run_id>/events.jsonl       one JSON object per line (line number = id)
-    output/<run_id>/agent_steps.jsonl  one JSON object per line
-    output/<run_id>.zip                zipped at terminal state (dir removed)
+    output_log/<run_id>/run.json           run status/totals (rewritten on update)
+    output_log/<run_id>/papers.tsv         one row per paper
+    output_log/<run_id>/events.jsonl       one JSON object per line (line number = id)
+    output_log/<run_id>/agent_steps.jsonl  one JSON object per line
+    output_log/<run_id>.zip                zipped at terminal state (dir removed)
 
 All functions keep the signatures the SQLite version had, so callers and tests
 are unaffected. LLM prompt/response transcripts live in logs/agent/<run_id>.log
@@ -223,14 +223,12 @@ def get_run_row(run_id: str) -> dict | None:
 
 
 def list_run_rows(limit: int = 50) -> list[dict]:
-    """Scan output/ for run.json (live dirs and zips), newest first."""
+    """Scan output_log/ for run.json (live dirs and zips), newest first."""
     root = filestore.output_root()
     if not root.is_dir():
         return []
     rows: list[tuple[str, dict]] = []
     for entry in root.iterdir():
-        if entry.name == "datasets":
-            continue
         run_id = entry.stem if entry.suffix == ".zip" else entry.name
         if entry.is_dir() and entry.name != run_id:
             continue

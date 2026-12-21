@@ -103,19 +103,32 @@ def load_packs() -> dict[str, DomainPack]:
     return packs
 
 
+_FALLBACK_PACK = "virology_general"
+
+
 def detect(text: str) -> str | None:
-    """Return the best-matching domain pack name, or None below 1 trigger hit."""
+    """Return the best-matching domain pack name, or None below 1 trigger hit.
+
+    virology_general is treated as a fallback: it is only selected when no
+    other pack reaches a score of at least 1.
+    """
     if not text:
         return None
     lowered = text.lower()
     best_name: str | None = None
     best_score = 0
+    fallback_score = 0
     for pack in load_packs().values():
         score = sum(1 for t in pack.triggers if t and t.lower() in lowered)
+        if pack.name == _FALLBACK_PACK:
+            fallback_score = score
+            continue
         if score > best_score:
             best_name = pack.name
             best_score = score
-    return best_name if best_score >= 1 else None
+    if best_score >= 1:
+        return best_name
+    return _FALLBACK_PACK if fallback_score >= 1 else None
 
 
 def get_knowledge(name: str | None) -> str | None:

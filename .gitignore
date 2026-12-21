@@ -8,6 +8,8 @@ venv/
 /logs/
 /cache/
 /output/
+/output_log/
+/output_alignments/
 *.db
 *.db-shm
 *.db-wal
@@ -17,3 +19,4 @@ venv/
 .copilot-scratch
 /mcp_seq_alignment/tools/
 /my_docs/
+/backup/

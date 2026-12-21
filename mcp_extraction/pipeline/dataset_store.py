@@ -1,9 +1,9 @@
 """File-based dataset store (no database).
 
 Layout (see app/pipeline/filestore.py):
-    output/datasets/<name>.tsv         extraction rows
-    output/datasets/<name>.meta.json   {name, description, fields, metadata_fields,
-                                        created_at}
+    output/<name>.tsv         extraction rows
+    output/<name>.meta.json   {name, description, fields, metadata_fields,
+                               created_at}
 
 The TSV header is the sanitized extraction field names plus the metadata
 columns ``external_id,title,year,doi,record_index,extracted_at``.
@@ -23,7 +23,7 @@ log = get_logger("pipeline.dataset_store")
 
 DATASET_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 
-_META_COLUMNS = ["external_id", "title", "year", "doi", "record_index", "extracted_at"]
+_META_COLUMNS = ["external_id", "title", "year", "doi", "record_index", "extracted_at", "reviewer_verdict", "reviewer_note"]
 
 
 class DatasetExistsError(Exception):
