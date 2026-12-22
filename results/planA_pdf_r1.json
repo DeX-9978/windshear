@@ -1,0 +1,446 @@
+{
+  "run_id": "b255359ffb8b",
+  "status": "completed",
+  "input_type": "pdf",
+  "query": null,
+  "reformulated_query": null,
+  "context": {
+    "goal": "GOAL: Extract only amino-acid substitutions that were characterized in this paper (mutations merely cited from other studies are out of scope) in Influenza viruses (all subtypes), with protein, host, phenotypic effect direction (neutral/negative amino acids), associated strains and years, interaction type, and a concise effect summary.\nINTENT: Build a structured dataset of Influenza mutations with phenotypic context (harmless vs harmful amino acid at each position) and strain provenance.\nRECORD: One record per (mutation and strain pair) instance in an Influenza virus, together with the biological context (protein, subtype, host, effect, strains) it was reported in.  When a mutation is reported for multiple strains, emit one record per pair, duplicating the mutation fields.\nSCOPE: Influenza viruses; All subtypes/serotypes; All viral proteins\nEVIDENCE STANDARD: Any evidence types in scope; reviews and computational/structural studies flagged as secondary evidence\nSCENARIOS (apply these rules):\n- Protein named only as a gene segment, non-standard alias, or implied by context (e.g. 'segment 4', 'hemagglutinin') -> accept the record (Map to canonical short form (HA, NA, M1, M2, NS1, NS2, NP, PA, PB1, PB2); do not leave Protein null.)\n- Mutation string required non-trivial normalization (spacing, arrows, table formatting) so it does not appear verbatim in text -> keep but flag as lower confidence (Keep the normalized record but flag it, since exact-text verification cannot confirm it.)\n- Mutation occurs in a protein outside the allowed list (e.g. PB1-F2, uncanonicalized ORF) -> keep but flag as lower confidence (Keep with closest canonical protein if applicable; otherwise flag for review.)\n- Mutation reported but no neutral/negative amino-acid pair or strain metadata given -> accept the record, leaving unstated fields null (Keep the record; leave Neutral_AA, Negative_AA and strain fields null rather than guessing.)\n- Mutation with multiple reported strains, select the most relevant strain in context to its mutation.\n- Paper is a review citing other studies' mutations -> keep but flag as lower confidence (Secondary evidence; flag it.)\n- Paper is about a different virus or has no protein-level data -> reject / do not create a record (Skip; do not fabricate records.)",
+    "fields": [
+      {
+        "name": "mutation",
+        "description": "Amino-acid substitution as [RefAA][Position][MutAA], e.g. E327G. No protein or gene prefix. Must match regex ^[A-Z]\\d+[A-Z]$."
+      },
+      {
+        "name": "protein",
+        "description": "Viral protein carrying the mutation. Must be exactly one of: HA, NA, M1, M2, NS1, NS2, NP, PA, PB1, PB2."
+      },
+      {
+        "name": "Subtype",
+        "description": "Virus subtype or serotype exactly as reported in the article, e.g. H3N2, H9N2, B/Victoria."
+      },
+      {
+        "name": "Host",
+        "description": "Natural host of the virus isolate in which the mutation was observed, selected, or experimentally tested, e.g. Human, Avian, Swine, Equine, Canine. Do not use laboratory cell lines or animal models. Multiple hosts must be separated with '/'."
+      },
+      {
+        "name": "Neutral_AA",
+        "description": "Single-letter amino acid corresponding to a neutral phenotypic effect according to the article. Must match regex ^[A-Z]$."
+      },
+      {
+        "name": "Negative_AA",
+        "description": "Single-letter amino acid corresponding to a negative phenotypic effect according to the article. Must match regex ^[A-Z]$."
+      },
+      {
+        "name": "Effects",
+        "description": "Effects explicitly stated or clearly demonstrated in the article. Must be exactly one of: Antigenic Drift, Virulence, Host Specificity Shift, Mild Drug Resistance, Strong Drug Resistance, Other."
+      },
+      {
+        "name": "Interaction",
+        "description": "Type of interaction involving the mutation studied or described in the article. Must be exactly one of: none, antibody, hostProtein, drug, nucleic_acids, other."
+      },
+      {
+        "name": "Comments",
+        "description": "One or two concise sentences summarizing the effects of the specific mutation."
+      },
+      {
+        "name": "strain_neutral",
+        "description": "Name of the strain carrying the wildtype (neutral) amino acid of the mutation, exactly as written in the article, e.g. A/Puerto Rico/8/1934."
+      },
+      {
+        "name": "strain_mutant",
+        "description": "Name of the strain explicitly stated in the article as carrying the mutant amino acid at the relevant position, exactly as written in the article, e.g. A/duck/Hong Kong/301/1978."
+      },
+      {
+        "name": "strain_neutral_year",
+        "description": "Year in which the reference strain carrying the neutral amino acid was collected. Digits only."
+      },
+      {
+        "name": "strain_mutant_year",
+        "description": "Year in which the mutant strain was collected. Digits only."
+      },
+      {
+        "name": "Evidence",
+        "description": "Verbatim sentence copied exactly from the paper supporting this record. Never paraphrase."
+      }
+    ],
+    "multi_record": true
+  },
+  "dataset_name": "plana_pdf",
+  "domain": null,
+  "papers": [
+    {
+      "external_id": "pdf:118d2929e25c",
+      "title": "ANTIMICROBIAL AGENTS AND CHEMOTHERAPY, Sept. 2008, p. 3284\u20133292",
+      "authors": [],
+      "year": null,
+      "source": "pdf",
+      "doi": null,
+      "url": null,
+      "status": "accepted",
+      "stop_reason": null,
+      "records": [
+        {
+          "mutation": "R152K",
+          "protein": "NA",
+          "Subtype": "B",
+          "Host": "Human",
+          "Neutral_AA": "R",
+          "Negative_AA": "K",
+          "Effects": "Strong Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Zanamivir-selected mutant showed 38-fold increased IC50 to oseltamivir and 10-fold to zanamivir versus parent B/Memphis/20/96.",
+          "strain_neutral": "B/Memphis/20/96",
+          "strain_mutant": "B/Memphis/20/96 R152K mutant",
+          "strain_neutral_year": "1996",
+          "strain_mutant_year": null,
+          "Evidence": "The panel included B/Memphis/20/96 and its R152K mutant;",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "The 10 records are genuine instances from the text, not hallucinated: records 0-6 correspond to the characterized control-panel mutants in Table 1 (fold-changes match: R152K 38/10-fold, D198N 8/10-fold, H274Y 246-fold, R292K 970-fold, E119G 8-fold, E119A 4-fold, E119D 17-fold), and records 7-9 match the surveillance outliers (H126N in A/Hubei/Jiangan/1251/2006, G248R in A/Thailand/674/2006, E119V in A/Texas/12/2007 with 57-fold increase vs A/Washington/1/2007). Subtype, host, protein, and effect classifications are supported. Issues: (1) strain_mutant_year values of '2006' for records 2 and 3 are not stated in the paper for the mutants and appear fabricated \u2014 should be null; (2) the set is substantially incomplete relative to the paper, which reports many more characterized NA mutations (H274Y in six H1N1 outliers and B/Michigan/20/2005, R371K in B/Hong Kong/36/2005, I222T, T325I, H274N, D251G, K249E, S247N/G, D151A/V/N/G series, V165I, D79G, S315G, L338S, A27S, V313A, and the A/Bethesda/956/2006 R292K mutant), so the dataset captures only a fraction of the paper's protein-level data.",
+          "_review_issues": [
+            "2: [{'field': 'strain_mutant_year', 'issue': 'Year 2006 for the A/Texas/36/91 H274Y mutant is not stated in the text; should be null.'}]",
+            "3: [{'field': 'strain_mutant_year', 'issue': 'Year 2006 for the A/turkey/Minnesota/833/80 R292K mutant is not stated in the text; should be null.'}]",
+            "9: [{'field': 'Comments', 'issue': \"Text says 'more than 50-fold greater' (footnote: 57-fold); comment is acceptable but slightly interpretive.\"}]"
+          ],
+          "error": "reviewer flagged this record for review"
+        },
+        {
+          "mutation": "D198N",
+          "protein": "NA",
+          "Subtype": "B",
+          "Host": "Human",
+          "Neutral_AA": "D",
+          "Negative_AA": "N",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Oseltamivir-selected mutant showed 8-fold and 10-fold increased IC50s to oseltamivir and zanamivir, respectively, versus parent B/Rochester/2/2001.",
+          "strain_neutral": "B/Rochester/2/2001",
+          "strain_mutant": "B/Rochester/2/2001 D198N mutant",
+          "strain_neutral_year": "2001",
+          "strain_mutant_year": null,
+          "Evidence": "B/Rochester/2/2001 and its D198N mutant;",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "The 10 records are genuine instances from the text, not hallucinated: records 0-6 correspond to the characterized control-panel mutants in Table 1 (fold-changes match: R152K 38/10-fold, D198N 8/10-fold, H274Y 246-fold, R292K 970-fold, E119G 8-fold, E119A 4-fold, E119D 17-fold), and records 7-9 match the surveillance outliers (H126N in A/Hubei/Jiangan/1251/2006, G248R in A/Thailand/674/2006, E119V in A/Texas/12/2007 with 57-fold increase vs A/Washington/1/2007). Subtype, host, protein, and effect classifications are supported. Issues: (1) strain_mutant_year values of '2006' for records 2 and 3 are not stated in the paper for the mutants and appear fabricated \u2014 should be null; (2) the set is substantially incomplete relative to the paper, which reports many more characterized NA mutations (H274Y in six H1N1 outliers and B/Michigan/20/2005, R371K in B/Hong Kong/36/2005, I222T, T325I, H274N, D251G, K249E, S247N/G, D151A/V/N/G series, V165I, D79G, S315G, L338S, A27S, V313A, and the A/Bethesda/956/2006 R292K mutant), so the dataset captures only a fraction of the paper's protein-level data.",
+          "_review_issues": [
+            "2: [{'field': 'strain_mutant_year', 'issue': 'Year 2006 for the A/Texas/36/91 H274Y mutant is not stated in the text; should be null.'}]",
+            "3: [{'field': 'strain_mutant_year', 'issue': 'Year 2006 for the A/turkey/Minnesota/833/80 R292K mutant is not stated in the text; should be null.'}]",
+            "9: [{'field': 'Comments', 'issue': \"Text says 'more than 50-fold greater' (footnote: 57-fold); comment is acceptable but slightly interpretive.\"}]"
+          ],
+          "error": "reviewer flagged this record for review"
+        },
+        {
+          "mutation": "H274Y",
+          "protein": "NA",
+          "Subtype": "H1N1",
+          "Host": "Human",
+          "Neutral_AA": "H",
+          "Negative_AA": "Y",
+          "Effects": "Strong Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Oseltamivir-selected mutant of A/Texas/36/91 showed a 246-fold increase in oseltamivir IC50 with no change in zanamivir susceptibility.",
+          "strain_neutral": "A/Texas/36/91",
+          "strain_mutant": "A/Texas/36/91 H274Y mutant",
+          "strain_neutral_year": "1991",
+          "strain_mutant_year": "2006",
+          "Evidence": "A/Texas/36/91 (H1N1) and its H274Y mutant;",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "The 10 records are genuine instances from the text, not hallucinated: records 0-6 correspond to the characterized control-panel mutants in Table 1 (fold-changes match: R152K 38/10-fold, D198N 8/10-fold, H274Y 246-fold, R292K 970-fold, E119G 8-fold, E119A 4-fold, E119D 17-fold), and records 7-9 match the surveillance outliers (H126N in A/Hubei/Jiangan/1251/2006, G248R in A/Thailand/674/2006, E119V in A/Texas/12/2007 with 57-fold increase vs A/Washington/1/2007). Subtype, host, protein, and effect classifications are supported. Issues: (1) strain_mutant_year values of '2006' for records 2 and 3 are not stated in the paper for the mutants and appear fabricated \u2014 should be null; (2) the set is substantially incomplete relative to the paper, which reports many more characterized NA mutations (H274Y in six H1N1 outliers and B/Michigan/20/2005, R371K in B/Hong Kong/36/2005, I222T, T325I, H274N, D251G, K249E, S247N/G, D151A/V/N/G series, V165I, D79G, S315G, L338S, A27S, V313A, and the A/Bethesda/956/2006 R292K mutant), so the dataset captures only a fraction of the paper's protein-level data.",
+          "_review_issues": [
+            "2: [{'field': 'strain_mutant_year', 'issue': 'Year 2006 for the A/Texas/36/91 H274Y mutant is not stated in the text; should be null.'}]",
+            "3: [{'field': 'strain_mutant_year', 'issue': 'Year 2006 for the A/turkey/Minnesota/833/80 R292K mutant is not stated in the text; should be null.'}]",
+            "9: [{'field': 'Comments', 'issue': \"Text says 'more than 50-fold greater' (footnote: 57-fold); comment is acceptable but slightly interpretive.\"}]"
+          ],
+          "error": "reviewer flagged this record for review"
+        },
+        {
+          "mutation": "R292K",
+          "protein": "NA",
+          "Subtype": "H4N2",
+          "Host": "Avian",
+          "Neutral_AA": "R",
+          "Negative_AA": "K",
+          "Effects": "Strong Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Zanamivir-selected R292K mutant showed a 970-fold increase in oseltamivir IC50 but little change with zanamivir in the NA-Star assay.",
+          "strain_neutral": "A/turkey/Minnesota/833/80",
+          "strain_mutant": "A/turkey/Minnesota/833/80 R292K mutant",
+          "strain_neutral_year": "1980",
+          "strain_mutant_year": "2006",
+          "Evidence": "A/turkey/Minnesota/833/80 (H4N2) and its R292K, E119G, E119A, and E119D mutants;",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "The 10 records are genuine instances from the text, not hallucinated: records 0-6 correspond to the characterized control-panel mutants in Table 1 (fold-changes match: R152K 38/10-fold, D198N 8/10-fold, H274Y 246-fold, R292K 970-fold, E119G 8-fold, E119A 4-fold, E119D 17-fold), and records 7-9 match the surveillance outliers (H126N in A/Hubei/Jiangan/1251/2006, G248R in A/Thailand/674/2006, E119V in A/Texas/12/2007 with 57-fold increase vs A/Washington/1/2007). Subtype, host, protein, and effect classifications are supported. Issues: (1) strain_mutant_year values of '2006' for records 2 and 3 are not stated in the paper for the mutants and appear fabricated \u2014 should be null; (2) the set is substantially incomplete relative to the paper, which reports many more characterized NA mutations (H274Y in six H1N1 outliers and B/Michigan/20/2005, R371K in B/Hong Kong/36/2005, I222T, T325I, H274N, D251G, K249E, S247N/G, D151A/V/N/G series, V165I, D79G, S315G, L338S, A27S, V313A, and the A/Bethesda/956/2006 R292K mutant), so the dataset captures only a fraction of the paper's protein-level data.",
+          "_review_issues": [
+            "2: [{'field': 'strain_mutant_year', 'issue': 'Year 2006 for the A/Texas/36/91 H274Y mutant is not stated in the text; should be null.'}]",
+            "3: [{'field': 'strain_mutant_year', 'issue': 'Year 2006 for the A/turkey/Minnesota/833/80 R292K mutant is not stated in the text; should be null.'}]",
+            "9: [{'field': 'Comments', 'issue': \"Text says 'more than 50-fold greater' (footnote: 57-fold); comment is acceptable but slightly interpretive.\"}]"
+          ],
+          "error": "reviewer flagged this record for review"
+        },
+        {
+          "mutation": "E119G",
+          "protein": "NA",
+          "Subtype": "H4N2",
+          "Host": "Avian",
+          "Neutral_AA": "E",
+          "Negative_AA": "G",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Zanamivir-selected E119G mutant showed an 8-fold increase in zanamivir IC50 with no change in oseltamivir susceptibility.",
+          "strain_neutral": "A/turkey/Minnesota/833/80",
+          "strain_mutant": "A/turkey/Minnesota/833/80 E119G mutant",
+          "strain_neutral_year": "1980",
+          "strain_mutant_year": null,
+          "Evidence": "A/turkey/Minnesota/833/80 (H4N2) and its R292K, E119G, E119A, and E119D mutants;",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "The 10 records are genuine instances from the text, not hallucinated: records 0-6 correspond to the characterized control-panel mutants in Table 1 (fold-changes match: R152K 38/10-fold, D198N 8/10-fold, H274Y 246-fold, R292K 970-fold, E119G 8-fold, E119A 4-fold, E119D 17-fold), and records 7-9 match the surveillance outliers (H126N in A/Hubei/Jiangan/1251/2006, G248R in A/Thailand/674/2006, E119V in A/Texas/12/2007 with 57-fold increase vs A/Washington/1/2007). Subtype, host, protein, and effect classifications are supported. Issues: (1) strain_mutant_year values of '2006' for records 2 and 3 are not stated in the paper for the mutants and appear fabricated \u2014 should be null; (2) the set is substantially incomplete relative to the paper, which reports many more characterized NA mutations (H274Y in six H1N1 outliers and B/Michigan/20/2005, R371K in B/Hong Kong/36/2005, I222T, T325I, H274N, D251G, K249E, S247N/G, D151A/V/N/G series, V165I, D79G, S315G, L338S, A27S, V313A, and the A/Bethesda/956/2006 R292K mutant), so the dataset captures only a fraction of the paper's protein-level data.",
+          "_review_issues": [
+            "2: [{'field': 'strain_mutant_year', 'issue': 'Year 2006 for the A/Texas/36/91 H274Y mutant is not stated in the text; should be null.'}]",
+            "3: [{'field': 'strain_mutant_year', 'issue': 'Year 2006 for the A/turkey/Minnesota/833/80 R292K mutant is not stated in the text; should be null.'}]",
+            "9: [{'field': 'Comments', 'issue': \"Text says 'more than 50-fold greater' (footnote: 57-fold); comment is acceptable but slightly interpretive.\"}]"
+          ],
+          "error": "reviewer flagged this record for review"
+        },
+        {
+          "mutation": "E119A",
+          "protein": "NA",
+          "Subtype": "H4N2",
+          "Host": "Avian",
+          "Neutral_AA": "E",
+          "Negative_AA": "A",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Zanamivir-selected E119A mutant showed a 4-fold increase in zanamivir IC50 with no change in oseltamivir susceptibility.",
+          "strain_neutral": "A/turkey/Minnesota/833/80",
+          "strain_mutant": "A/turkey/Minnesota/833/80 E119A mutant",
+          "strain_neutral_year": "1980",
+          "strain_mutant_year": null,
+          "Evidence": "A/turkey/Minnesota/833/80 (H4N2) and its R292K, E119G, E119A, and E119D mutants;",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "The 10 records are genuine instances from the text, not hallucinated: records 0-6 correspond to the characterized control-panel mutants in Table 1 (fold-changes match: R152K 38/10-fold, D198N 8/10-fold, H274Y 246-fold, R292K 970-fold, E119G 8-fold, E119A 4-fold, E119D 17-fold), and records 7-9 match the surveillance outliers (H126N in A/Hubei/Jiangan/1251/2006, G248R in A/Thailand/674/2006, E119V in A/Texas/12/2007 with 57-fold increase vs A/Washington/1/2007). Subtype, host, protein, and effect classifications are supported. Issues: (1) strain_mutant_year values of '2006' for records 2 and 3 are not stated in the paper for the mutants and appear fabricated \u2014 should be null; (2) the set is substantially incomplete relative to the paper, which reports many more characterized NA mutations (H274Y in six H1N1 outliers and B/Michigan/20/2005, R371K in B/Hong Kong/36/2005, I222T, T325I, H274N, D251G, K249E, S247N/G, D151A/V/N/G series, V165I, D79G, S315G, L338S, A27S, V313A, and the A/Bethesda/956/2006 R292K mutant), so the dataset captures only a fraction of the paper's protein-level data.",
+          "_review_issues": [
+            "2: [{'field': 'strain_mutant_year', 'issue': 'Year 2006 for the A/Texas/36/91 H274Y mutant is not stated in the text; should be null.'}]",
+            "3: [{'field': 'strain_mutant_year', 'issue': 'Year 2006 for the A/turkey/Minnesota/833/80 R292K mutant is not stated in the text; should be null.'}]",
+            "9: [{'field': 'Comments', 'issue': \"Text says 'more than 50-fold greater' (footnote: 57-fold); comment is acceptable but slightly interpretive.\"}]"
+          ],
+          "error": "reviewer flagged this record for review"
+        },
+        {
+          "mutation": "E119D",
+          "protein": "NA",
+          "Subtype": "H4N2",
+          "Host": "Avian",
+          "Neutral_AA": "E",
+          "Negative_AA": "D",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Zanamivir-selected E119D mutant showed a 17-fold increase in zanamivir IC50 with no change in oseltamivir susceptibility.",
+          "strain_neutral": "A/turkey/Minnesota/833/80",
+          "strain_mutant": "A/turkey/Minnesota/833/80 E119D mutant",
+          "strain_neutral_year": "1980",
+          "strain_mutant_year": null,
+          "Evidence": "A/turkey/Minnesota/833/80 (H4N2) and its R292K, E119G, E119A, and E119D mutants;",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "The 10 records are genuine instances from the text, not hallucinated: records 0-6 correspond to the characterized control-panel mutants in Table 1 (fold-changes match: R152K 38/10-fold, D198N 8/10-fold, H274Y 246-fold, R292K 970-fold, E119G 8-fold, E119A 4-fold, E119D 17-fold), and records 7-9 match the surveillance outliers (H126N in A/Hubei/Jiangan/1251/2006, G248R in A/Thailand/674/2006, E119V in A/Texas/12/2007 with 57-fold increase vs A/Washington/1/2007). Subtype, host, protein, and effect classifications are supported. Issues: (1) strain_mutant_year values of '2006' for records 2 and 3 are not stated in the paper for the mutants and appear fabricated \u2014 should be null; (2) the set is substantially incomplete relative to the paper, which reports many more characterized NA mutations (H274Y in six H1N1 outliers and B/Michigan/20/2005, R371K in B/Hong Kong/36/2005, I222T, T325I, H274N, D251G, K249E, S247N/G, D151A/V/N/G series, V165I, D79G, S315G, L338S, A27S, V313A, and the A/Bethesda/956/2006 R292K mutant), so the dataset captures only a fraction of the paper's protein-level data.",
+          "_review_issues": [
+            "2: [{'field': 'strain_mutant_year', 'issue': 'Year 2006 for the A/Texas/36/91 H274Y mutant is not stated in the text; should be null.'}]",
+            "3: [{'field': 'strain_mutant_year', 'issue': 'Year 2006 for the A/turkey/Minnesota/833/80 R292K mutant is not stated in the text; should be null.'}]",
+            "9: [{'field': 'Comments', 'issue': \"Text says 'more than 50-fold greater' (footnote: 57-fold); comment is acceptable but slightly interpretive.\"}]"
+          ],
+          "error": "reviewer flagged this record for review"
+        },
+        {
+          "mutation": "H126N",
+          "protein": "NA",
+          "Subtype": "H1N1",
+          "Host": "Human",
+          "Neutral_AA": "H",
+          "Negative_AA": "N",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Mild outlier with elevated IC50s to both zanamivir and oseltamivir carrying a single H126N mutation.",
+          "strain_neutral": null,
+          "strain_mutant": "A/Hubei/Jiangan/1251/2006",
+          "strain_neutral_year": null,
+          "strain_mutant_year": "2006",
+          "Evidence": "Among those \ufb01ve outliers, A/Hubei/Jiangan/1251/2006 had elevated IC50s for both zanamivir and oseltamivir and contained a single mutation, H126N, in the NA.",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "The 10 records are genuine instances from the text, not hallucinated: records 0-6 correspond to the characterized control-panel mutants in Table 1 (fold-changes match: R152K 38/10-fold, D198N 8/10-fold, H274Y 246-fold, R292K 970-fold, E119G 8-fold, E119A 4-fold, E119D 17-fold), and records 7-9 match the surveillance outliers (H126N in A/Hubei/Jiangan/1251/2006, G248R in A/Thailand/674/2006, E119V in A/Texas/12/2007 with 57-fold increase vs A/Washington/1/2007). Subtype, host, protein, and effect classifications are supported. Issues: (1) strain_mutant_year values of '2006' for records 2 and 3 are not stated in the paper for the mutants and appear fabricated \u2014 should be null; (2) the set is substantially incomplete relative to the paper, which reports many more characterized NA mutations (H274Y in six H1N1 outliers and B/Michigan/20/2005, R371K in B/Hong Kong/36/2005, I222T, T325I, H274N, D251G, K249E, S247N/G, D151A/V/N/G series, V165I, D79G, S315G, L338S, A27S, V313A, and the A/Bethesda/956/2006 R292K mutant), so the dataset captures only a fraction of the paper's protein-level data.",
+          "_review_issues": [
+            "2: [{'field': 'strain_mutant_year', 'issue': 'Year 2006 for the A/Texas/36/91 H274Y mutant is not stated in the text; should be null.'}]",
+            "3: [{'field': 'strain_mutant_year', 'issue': 'Year 2006 for the A/turkey/Minnesota/833/80 R292K mutant is not stated in the text; should be null.'}]",
+            "9: [{'field': 'Comments', 'issue': \"Text says 'more than 50-fold greater' (footnote: 57-fold); comment is acceptable but slightly interpretive.\"}]"
+          ],
+          "error": "reviewer flagged this record for review"
+        },
+        {
+          "mutation": "G248R",
+          "protein": "NA",
+          "Subtype": "H1N1",
+          "Host": "Human",
+          "Neutral_AA": "G",
+          "Negative_AA": "R",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Mild zanamivir outlier (IC50 7.12 nM) carrying the previously described G248R mutation.",
+          "strain_neutral": null,
+          "strain_mutant": "A/Thailand/674/2006",
+          "strain_neutral_year": null,
+          "strain_mutant_year": "2006",
+          "Evidence": "The A/Thailand/674/2006 virus with elevated IC50 for zanamivir (7.12 nM) contained the previously described mutation G248R (30).",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "The 10 records are genuine instances from the text, not hallucinated: records 0-6 correspond to the characterized control-panel mutants in Table 1 (fold-changes match: R152K 38/10-fold, D198N 8/10-fold, H274Y 246-fold, R292K 970-fold, E119G 8-fold, E119A 4-fold, E119D 17-fold), and records 7-9 match the surveillance outliers (H126N in A/Hubei/Jiangan/1251/2006, G248R in A/Thailand/674/2006, E119V in A/Texas/12/2007 with 57-fold increase vs A/Washington/1/2007). Subtype, host, protein, and effect classifications are supported. Issues: (1) strain_mutant_year values of '2006' for records 2 and 3 are not stated in the paper for the mutants and appear fabricated \u2014 should be null; (2) the set is substantially incomplete relative to the paper, which reports many more characterized NA mutations (H274Y in six H1N1 outliers and B/Michigan/20/2005, R371K in B/Hong Kong/36/2005, I222T, T325I, H274N, D251G, K249E, S247N/G, D151A/V/N/G series, V165I, D79G, S315G, L338S, A27S, V313A, and the A/Bethesda/956/2006 R292K mutant), so the dataset captures only a fraction of the paper's protein-level data.",
+          "_review_issues": [
+            "2: [{'field': 'strain_mutant_year', 'issue': 'Year 2006 for the A/Texas/36/91 H274Y mutant is not stated in the text; should be null.'}]",
+            "3: [{'field': 'strain_mutant_year', 'issue': 'Year 2006 for the A/turkey/Minnesota/833/80 R292K mutant is not stated in the text; should be null.'}]",
+            "9: [{'field': 'Comments', 'issue': \"Text says 'more than 50-fold greater' (footnote: 57-fold); comment is acceptable but slightly interpretive.\"}]"
+          ],
+          "error": "reviewer flagged this record for review"
+        },
+        {
+          "mutation": "E119V",
+          "protein": "NA",
+          "Subtype": "H3N2",
+          "Host": "Human",
+          "Neutral_AA": "E",
+          "Negative_AA": "V",
+          "Effects": "Strong Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Extreme oseltamivir outlier (IC50 9.18 nM, 57-fold above its counterpart A/Washington/1/2007) carrying the established oseltamivir resistance marker E119V.",
+          "strain_neutral": "A/Washington/1/2007",
+          "strain_mutant": "A/Texas/12/2007",
+          "strain_neutral_year": "2007",
+          "strain_mutant_year": "2007",
+          "Evidence": "One extreme oseltamivir outlier, A/Texas/12/2007 (IC50 9.18 nM) (Table 4), was detected; the NA of this virus contained E119V, a well-known mutation associated with oseltamivir resistance (23, 36).",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "The 10 records are genuine instances from the text, not hallucinated: records 0-6 correspond to the characterized control-panel mutants in Table 1 (fold-changes match: R152K 38/10-fold, D198N 8/10-fold, H274Y 246-fold, R292K 970-fold, E119G 8-fold, E119A 4-fold, E119D 17-fold), and records 7-9 match the surveillance outliers (H126N in A/Hubei/Jiangan/1251/2006, G248R in A/Thailand/674/2006, E119V in A/Texas/12/2007 with 57-fold increase vs A/Washington/1/2007). Subtype, host, protein, and effect classifications are supported. Issues: (1) strain_mutant_year values of '2006' for records 2 and 3 are not stated in the paper for the mutants and appear fabricated \u2014 should be null; (2) the set is substantially incomplete relative to the paper, which reports many more characterized NA mutations (H274Y in six H1N1 outliers and B/Michigan/20/2005, R371K in B/Hong Kong/36/2005, I222T, T325I, H274N, D251G, K249E, S247N/G, D151A/V/N/G series, V165I, D79G, S315G, L338S, A27S, V313A, and the A/Bethesda/956/2006 R292K mutant), so the dataset captures only a fraction of the paper's protein-level data.",
+          "_review_issues": [
+            "2: [{'field': 'strain_mutant_year', 'issue': 'Year 2006 for the A/Texas/36/91 H274Y mutant is not stated in the text; should be null.'}]",
+            "3: [{'field': 'strain_mutant_year', 'issue': 'Year 2006 for the A/turkey/Minnesota/833/80 R292K mutant is not stated in the text; should be null.'}]",
+            "9: [{'field': 'Comments', 'issue': \"Text says 'more than 50-fold greater' (footnote: 57-fold); comment is acceptable but slightly interpretive.\"}]"
+          ],
+          "error": "reviewer flagged this record for review"
+        },
+        {
+          "mutation": "D151V",
+          "protein": "NA",
+          "Subtype": "H3N2",
+          "Host": "Human",
+          "Neutral_AA": "D",
+          "Negative_AA": "V",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Mild oseltamivir and extreme zanamivir outlier (IC50 191.94 nM, 164-fold above counterpart A/Brazil/80/2007) carrying a D151V/D mixture.",
+          "strain_neutral": "A/Brazil/80/2007",
+          "strain_mutant": "A/Montana/8/2007",
+          "strain_neutral_year": "2007",
+          "strain_mutant_year": "2007",
+          "Evidence": "A comparison of the IC50 of A/Montana/8/2007 that had the change D151V/D with that of its sensitive counterpart, A/Brazil/80/2007, revealed a 150-fold increase in IC50 (Table 4).",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "Records 0-3 are genuine, verbatim-supported instances from the text (D151V in A/Montana/8/2007, D151A in A/Canada/270/2007, V165I and H274N in A/Canada/83/2006), with correct protein (NA), subtype (H3N2), host (Human), drug interaction, and strain metadata. Minor issues: record 0's Comments cite a 164-fold increase (from Table 4 footnote) while the Evidence sentence says 150-fold \u2014 both appear in the paper but are inconsistent within the record; H274N is described as novel and its resistance status is tentative (reduced zanamivir sensitivity inferred from a recombinant N1 study), which the Comments capture reasonably. Record 4 (L338S) is a real mutation (A/Hong Kong/4653/2005, Table 4, mild zanamivir outlier) but the record is severely incomplete: Subtype, Host, Effects, Interaction, Comments, Evidence, and strain fields are all missing, so it cannot be used as-is without completion. Also, the set omits many other characterized mutations reported in this paper (E119V, H274Y, D151N, K249E, G248R, D251G, R371K, I222T, etc.), but incompleteness of coverage alone does not invalidate the records present.",
+          "_review_issues": [
+            "0: Comments state 164-fold increase while Evidence sentence states 150-fold; both figures appear in the paper (text vs Table 4 footnote) but are inconsistent within the record.",
+            "4: Record is truncated/incomplete: missing Subtype, Host, Effects, Interaction, Comments, Evidence, and all strain fields; mutation itself is real (A/Hong Kong/4653/2005, Table 4)."
+          ],
+          "error": "reviewer flagged this record for review"
+        },
+        {
+          "mutation": "D151A",
+          "protein": "NA",
+          "Subtype": "H3N2",
+          "Host": "Human",
+          "Neutral_AA": "D",
+          "Negative_AA": "A",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Extreme zanamivir outlier (IC50 47.60 nM) carrying a D151A/D mixture, a change not previously described.",
+          "strain_neutral": null,
+          "strain_mutant": "A/Canada/270/2007",
+          "strain_neutral_year": null,
+          "strain_mutant_year": "2007",
+          "Evidence": "Two other extreme outliers, A/Oman/6943/2005 and A/Canada/270/2007, had the D151A or D151A/D (a mixture of D and A) change in the NA, respectively, which has not previously been described.",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "Records 0-3 are genuine, verbatim-supported instances from the text (D151V in A/Montana/8/2007, D151A in A/Canada/270/2007, V165I and H274N in A/Canada/83/2006), with correct protein (NA), subtype (H3N2), host (Human), drug interaction, and strain metadata. Minor issues: record 0's Comments cite a 164-fold increase (from Table 4 footnote) while the Evidence sentence says 150-fold \u2014 both appear in the paper but are inconsistent within the record; H274N is described as novel and its resistance status is tentative (reduced zanamivir sensitivity inferred from a recombinant N1 study), which the Comments capture reasonably. Record 4 (L338S) is a real mutation (A/Hong Kong/4653/2005, Table 4, mild zanamivir outlier) but the record is severely incomplete: Subtype, Host, Effects, Interaction, Comments, Evidence, and strain fields are all missing, so it cannot be used as-is without completion. Also, the set omits many other characterized mutations reported in this paper (E119V, H274Y, D151N, K249E, G248R, D251G, R371K, I222T, etc.), but incompleteness of coverage alone does not invalidate the records present.",
+          "_review_issues": [
+            "0: Comments state 164-fold increase while Evidence sentence states 150-fold; both figures appear in the paper (text vs Table 4 footnote) but are inconsistent within the record.",
+            "4: Record is truncated/incomplete: missing Subtype, Host, Effects, Interaction, Comments, Evidence, and all strain fields; mutation itself is real (A/Hong Kong/4653/2005, Table 4)."
+          ],
+          "error": "reviewer flagged this record for review"
+        },
+        {
+          "mutation": "V165I",
+          "protein": "NA",
+          "Subtype": "H3N2",
+          "Host": "Human",
+          "Neutral_AA": "V",
+          "Negative_AA": "I",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Mild zanamivir outlier (IC50 15.12 nM) carrying V165I in addition to the novel H274N mutation.",
+          "strain_neutral": null,
+          "strain_mutant": "A/Canada/83/2006",
+          "strain_neutral_year": null,
+          "strain_mutant_year": "2006",
+          "Evidence": "The A/Canada/83/2006 virus showed a slightly elevated IC50 to zanamivir (15.12 nM) and, in addition to the V165I mutation, contained a novel mutation, H274N, in the NA active site.",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "Records 0-3 are genuine, verbatim-supported instances from the text (D151V in A/Montana/8/2007, D151A in A/Canada/270/2007, V165I and H274N in A/Canada/83/2006), with correct protein (NA), subtype (H3N2), host (Human), drug interaction, and strain metadata. Minor issues: record 0's Comments cite a 164-fold increase (from Table 4 footnote) while the Evidence sentence says 150-fold \u2014 both appear in the paper but are inconsistent within the record; H274N is described as novel and its resistance status is tentative (reduced zanamivir sensitivity inferred from a recombinant N1 study), which the Comments capture reasonably. Record 4 (L338S) is a real mutation (A/Hong Kong/4653/2005, Table 4, mild zanamivir outlier) but the record is severely incomplete: Subtype, Host, Effects, Interaction, Comments, Evidence, and strain fields are all missing, so it cannot be used as-is without completion. Also, the set omits many other characterized mutations reported in this paper (E119V, H274Y, D151N, K249E, G248R, D251G, R371K, I222T, etc.), but incompleteness of coverage alone does not invalidate the records present.",
+          "_review_issues": [
+            "0: Comments state 164-fold increase while Evidence sentence states 150-fold; both figures appear in the paper (text vs Table 4 footnote) but are inconsistent within the record.",
+            "4: Record is truncated/incomplete: missing Subtype, Host, Effects, Interaction, Comments, Evidence, and all strain fields; mutation itself is real (A/Hong Kong/4653/2005, Table 4)."
+          ],
+          "error": "reviewer flagged this record for review"
+        },
+        {
+          "mutation": "H274N",
+          "protein": "NA",
+          "Subtype": "H3N2",
+          "Host": "Human",
+          "Neutral_AA": "H",
+          "Negative_AA": "N",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Novel mutation in the NA active site found in a mild zanamivir outlier (IC50 15.12 nM), consistent with reduced zanamivir but not oseltamivir sensitivity.",
+          "strain_neutral": null,
+          "strain_mutant": "A/Canada/83/2006",
+          "strain_neutral_year": null,
+          "strain_mutant_year": "2006",
+          "Evidence": "The A/Canada/83/2006 virus showed a slightly elevated IC50 to zanamivir (15.12 nM) and, in addition to the V165I mutation, contained a novel mutation, H274N, in the NA active site.",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "Records 0-3 are genuine, verbatim-supported instances from the text (D151V in A/Montana/8/2007, D151A in A/Canada/270/2007, V165I and H274N in A/Canada/83/2006), with correct protein (NA), subtype (H3N2), host (Human), drug interaction, and strain metadata. Minor issues: record 0's Comments cite a 164-fold increase (from Table 4 footnote) while the Evidence sentence says 150-fold \u2014 both appear in the paper but are inconsistent within the record; H274N is described as novel and its resistance status is tentative (reduced zanamivir sensitivity inferred from a recombinant N1 study), which the Comments capture reasonably. Record 4 (L338S) is a real mutation (A/Hong Kong/4653/2005, Table 4, mild zanamivir outlier) but the record is severely incomplete: Subtype, Host, Effects, Interaction, Comments, Evidence, and strain fields are all missing, so it cannot be used as-is without completion. Also, the set omits many other characterized mutations reported in this paper (E119V, H274Y, D151N, K249E, G248R, D251G, R371K, I222T, etc.), but incompleteness of coverage alone does not invalidate the records present.",
+          "_review_issues": [
+            "0: Comments state 164-fold increase while Evidence sentence states 150-fold; both figures appear in the paper (text vs Table 4 footnote) but are inconsistent within the record.",
+            "4: Record is truncated/incomplete: missing Subtype, Host, Effects, Interaction, Comments, Evidence, and all strain fields; mutation itself is real (A/Hong Kong/4653/2005, Table 4)."
+          ],
+          "error": "reviewer flagged this record for review"
+        },
+        {
+          "mutation": "L338S",
+          "protein": "NA",
+          "Subtype": "H3N2",
+          "Host": "Human",
+          "Neutral_AA": "L",
+          "Negative_AA": null,
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "Records 0-3 are genuine, verbatim-supported instances from the text (D151V in A/Montana/8/2007, D151A in A/Canada/270/2007, V165I and H274N in A/Canada/83/2006), with correct protein (NA), subtype (H3N2), host (Human), drug interaction, and strain metadata. Minor issues: record 0's Comments cite a 164-fold increase (from Table 4 footnote) while the Evidence sentence says 150-fold \u2014 both appear in the paper but are inconsistent within the record; H274N is described as novel and its resistance status is tentative (reduced zanamivir sensitivity inferred from a recombinant N1 study), which the Comments capture reasonably. Record 4 (L338S) is a real mutation (A/Hong Kong/4653/2005, Table 4, mild zanamivir outlier) but the record is severely incomplete: Subtype, Host, Effects, Interaction, Comments, Evidence, and strain fields are all missing, so it cannot be used as-is without completion. Also, the set omits many other characterized mutations reported in this paper (E119V, H274Y, D151N, K249E, G248R, D251G, R371K, I222T, etc.), but incompleteness of coverage alone does not invalidate the records present.",
+          "_review_issues": [
+            "0: Comments state 164-fold increase while Evidence sentence states 150-fold; both figures appear in the paper (text vs Table 4 footnote) but are inconsistent within the record.",
+            "4: Record is truncated/incomplete: missing Subtype, Host, Effects, Interaction, Comments, Evidence, and all strain fields; mutation itself is real (A/Hong Kong/4653/2005, Table 4)."
+          ],
+          "error": "reviewer flagged this record for review"
+        }
+      ],
+      "record_count": 15,
+      "triage_reason": null,
+      "error": null
+    }
+  ],
+  "total_papers": 1,
+  "total_records": 15,
+  "total_failed": 0,
+  "llm_calls": 28,
+  "llm_tokens": 299401,
+  "llm_duration_ms": 238702,
+  "error": null,
+  "created_at": null,
+  "completed_at": "2026-10-22T16:17:54.258636+00:00",
+  "duration_ms": 242565
+}

@@ -1,0 +1,140 @@
+# =============================================================================
+# DOMAIN PACK TEMPLATE
+# =============================================================================
+# Copy this file, rename it (e.g. my_domain.yaml), and fill in the sections.
+# The loader picks up every *.yaml in this directory automatically.
+# Fields marked REQUIRED must be present. All other sections are optional but
+# recommended — omitting them degrades extraction quality for that domain.
+# =============================================================================
+
+# REQUIRED. Machine-readable identifier. Use lowercase, underscores only.
+# Must be unique across all packs in this directory.
+name: example_domain
+
+# REQUIRED. Words/phrases that make the system choose this pack over others.
+# The detector counts how many triggers appear (case-insensitive) in the paper
+# abstract/title and picks the pack with the highest count. Use terms that are
+# specific to this domain — generic words like "protein" or "mutation" fire on
+# almost every paper and add noise. Minimum 3-5 specific terms.
+triggers:
+  - keyword_one         # specific jargon or species name
+  - keyword_two         # gene or protein name unique to this field
+  - keyword_three       # assay name, disease term, or pathway name
+
+# REQUIRED. Background knowledge injected into the LLM prompt as read-only
+# context. Write it for a scientist unfamiliar with this domain: explain the
+# naming conventions, key proteins, variant/strain taxonomy, and what kinds of
+# effects are typically reported. The LLM uses this to interpret the paper
+# but must NOT extract facts from it.
+# Tip: be specific about numbering schemes — papers rarely spell them out.
+domain_knowledge: |
+  - What organisms / pathogens / molecules are covered by this domain.
+  - How are variants / strains / isoforms named? (e.g. standard notation)
+  - How are protein-level mutations written? (e.g. single-letter [Ref][Pos][Mut])
+  - What protein/gene names are canonical? List aliases.
+  - What effects are typically reported? (e.g. altered binding, drug resistance)
+  - What assay types are typical evidence? (e.g. IC50, Ki, ELISA, etc.)
+  - Any domain-specific gotchas the LLM should watch out for.
+
+# Ordered rules appended to the extraction prompt as explicit instructions.
+# Each rule is one paragraph. Use >- (YAML block scalar, strip trailing newline)
+# for multi-sentence rules. Keep them imperative ("Do X", "If Y then Z").
+# These fire AFTER domain_knowledge, so you can reference terms defined there.
+extraction_rules:
+  - >-
+    Naming rule: describe how to interpret strain/variant designations
+    (e.g. what each slash-delimited field means, how to avoid splitting them).
+  - >-
+    Parent vs mutant: when a mutation is characterised by comparing two
+    conditions, explain which side is the reference and which is the variant.
+  - >-
+    Effect direction: in every record output the key effect_direction as exactly
+    one of negative, positive, neutral or unknown. Use unknown rather than guessing.
+  - >-
+    Numbering: state the reference sequence used for position numbers so the
+    model does not guess or mix numbering schemes.
+  - >-
+    Secondary sources: mutations cited from other studies are secondary evidence;
+    keep them only when the extraction goal asks for cited mutations.
+
+# Maps each domain-specific "role" to field-name patterns in the caller's schema.
+# The first field whose name matches any pattern in that role's list wins.
+# identity_roles defines which fields make one extracted record distinct from
+# another — duplicates that differ only in non-identity fields get merged.
+# Order matters: earlier roles take priority in the merge key.
+identity_roles:
+  - role: mutation          # the primary identifier (usually the AA substitution)
+    field_patterns:
+      - '(?i)^mutations?$'
+      - '(?i)^substitutions?$'
+      - '(?i)^variant$'
+  - role: protein           # second-level identifier
+    field_patterns:
+      - '(?i)^protein$'
+      - '(?i)^gene$'
+      - '(?i)^segment$'
+  # Add more roles as needed. Comment out roles not applicable to your domain.
+  # - role: subtype
+  #   field_patterns: ['(?i)^sub_?type$', '(?i)^serotype$']
+
+# Named post-processing steps that run on extracted records.
+# Currently supported: residue_pair_by_direction
+#   → splits a "MutX → MutY" mutation into neutral_aa / negative_aa based on
+#     the effect_direction label; needed when direction encodes which residue is
+#     "bad" and which is "reference".
+# Remove or leave empty if the domain does not need this.
+post_processors:
+  - residue_pair_by_direction   # remove if not applicable
+
+# Patterns used to identify which field in the caller's schema plays each
+# semantic role in post-processors. Required when post_processors is non-empty.
+field_roles:
+  mutation:
+    - '(?i)^mutations?$'
+    - '(?i)^substitutions?$'
+  neutral_residue:
+    - '(?i)^neutral_?aa$'
+    - '(?i)^(wt|wild_?type|reference|parent(al)?|neutral)_?(aa|residue)$'
+  negative_residue:
+    - '(?i)^negative_?aa$'
+    - '(?i)^(mut|mutant|alternate|alt|variant)_?(aa|residue)$'
+
+# Roles whose values are often abbreviated in papers and need glossary look-up
+# (e.g. "H3N2" expanded to "A/H3N2 influenza"). Each entry maps a role name to
+# the field-name patterns that hold values for that role.
+# Leave empty or omit if your domain doesn't use abbreviation expansion.
+glossary_roles:
+  - role: strain_neutral        # the reference/wild-type strain field
+    field_patterns:
+      - '(?i)^strain_?neutral$'
+      - '(?i)^(wild_?type|background|parent(al)?|reference)_?strain$'
+  - role: subtype               # subtype / serotype field
+    field_patterns:
+      - '(?i)^sub_?type$'
+      - '(?i)^serotype$'
+  - role: numbering             # numbering scheme field
+    field_patterns:
+      - '(?i)^numbering(_?scheme)?$'
+      - '(?i)^aa_?numbering$'
+      - '(?i)^position_?numbering$'
+
+# Per-field validation applied after extraction.
+# pattern: a Python regex the field value must match (applied with re.fullmatch).
+# enum:    an exhaustive list; values outside it are flagged.
+# name must match the exact field name as it appears in the caller's schema.
+field_specs:
+  - name: mutation
+    pattern: "^[A-Z]\\d+[A-Z]$"      # single-letter AA notation, e.g. E327G
+  - name: protein
+    enum: [ProtA, ProtB, ProtC]       # replace with canonical names for domain
+  - name: Effects
+    enum: [Effect1, Effect2, Other]   # replace with domain-relevant effect types
+  - name: Interaction
+    enum: [none, antibody, drug, hostProtein, nucleic_acids, other]
+
+# Regexes used by the chunker to detect table rows in PDF text, so it keeps
+# table rows together when splitting the paper into LLM-sized chunks.
+# Add patterns that match the first cell of a typical data row.
+table_row_patterns:
+  - "^[A-Z]\\d{1,4}[A-Z]?\\b"           # AA substitution as first column
+  - "Example/Strain/\\d+/\\d{4}"         # strain designation pattern

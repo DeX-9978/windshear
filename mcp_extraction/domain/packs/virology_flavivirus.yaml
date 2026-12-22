@@ -1,0 +1,172 @@
+name: virology_flavivirus
+
+triggers:
+  - dengue
+  - DENV
+  - dengue virus
+  - flavivirus
+  - zika
+  - ZIKV
+  - west nile
+  - WNV
+  - yellow fever
+  - YFV
+  - Japanese encephalitis
+  - JEV
+  - tick-borne encephalitis
+  - TBEV
+  - serotype
+  - prM
+  - E protein
+  - PRNT
+  - plaque reduction
+
+domain_knowledge: |
+  TAXONOMY
+  - Family Flaviviridae, genus Flavivirus. Medically important members include:
+      Dengue virus (DENV): four antigenically distinct serotypes DENV-1, DENV-2, DENV-3, DENV-4,
+        each with multiple genotypes (e.g. DENV-1 genotypes I–V; DENV-2 genotypes Asian-I,
+        Asian-II, Cosmopolitan, American, Sylvatic).
+      Zika virus (ZIKV): two main lineages — African and Asian/Pacific; the 2015–2016 Americas
+        outbreak was an Asian-lineage virus.
+      West Nile virus (WNV): lineages 1 (circulating globally) and 2 (sub-Saharan Africa/Europe).
+      Yellow fever virus (YFV): one serotype; genotypes include West African I/II, East African,
+        South American I/II.
+      Japanese encephalitis virus (JEV): five genotypes (G1–G5).
+      Tick-borne encephalitis virus (TBEV): European, Siberian, and Far-Eastern subtypes.
+  - Unlike influenza, flavivirus strains are named by location/year/isolate without a
+    standardised slash notation; include the full strain designation as reported.
+
+  GENOME ORGANIZATION
+  - Single-stranded positive-sense RNA genome (~10–11 kb). One open reading frame encodes
+    a single polyprotein that is co- and post-translationally cleaved into:
+        Structural proteins:  C (capsid) → prM/M (pre-membrane/membrane) → E (envelope)
+        Non-structural proteins: NS1 → NS2A → NS2B → NS3 → NS4A → 2K → NS4B → NS5
+  - Papers may reference the protein by polyprotein amino acid position or by the mature
+    protein position; note which scheme is used.
+
+  E PROTEIN DOMAINS
+  - The envelope (E) protein mediates cell attachment and membrane fusion; it is the main
+    target of neutralizing antibodies.
+  - Three ectodomains on the monomer (structural biology convention):
+      Domain I (DI): central β-barrel; connects DII and DIII; target of weakly neutralizing
+        cross-reactive antibodies.
+      Domain II (DII): elongated dimerization domain; tip contains the conserved fusion loop
+        (residues ~98–110 in DENV2 E numbering); DII/DI antibodies are often cross-reactive
+        and poorly neutralizing.
+      Domain III (DIII): C-terminal immunoglobulin-like fold; primary target of potent
+        type-specific (serotype-specific) neutralizing antibodies; best target for DENV/ZIKV
+        subunit vaccines.
+  - E glycosylation: DENV E has two N-linked glycosylation sites (Asn67, Asn153 in DENV2);
+    ZIKV E has one (Asn154). Glycan loss/gain mutations affect cell tropism and antigenicity.
+  - Lateral ridge of DIII and DIII loop residues are hotspots for escape mutations.
+  - The prM protein is cleaved to M during virion maturation; incomplete cleavage yields
+    immature particles; prM antibodies can enhance infection (ADE risk).
+
+  NS PROTEIN FUNCTIONS
+  - NS1: secreted and cell-surface hexamer; immune evasion and complement antagonism;
+    target of disease-severity antibodies; NS1 antigenaemia is a clinical diagnostic marker.
+  - NS3: bifunctional — N-terminal serine protease (requires NS2B cofactor) and C-terminal
+    NTPase/helicase; drug target.
+  - NS5: bifunctional — N-terminal methyltransferase (5' cap) and C-terminal RNA-dependent
+    RNA polymerase (RdRp); drug target; most conserved flaviviral protein.
+  - NS2A/NS4A/NS4B: membrane-associated; roles in replication complex assembly and immune
+    evasion (IFN antagonism).
+
+  ANTIBODY-MEDIATED ENHANCEMENT (ADE)
+  - Pre-existing antibodies from one DENV serotype at sub-neutralizing concentrations can
+    enhance infection by a different serotype via Fc-receptor uptake.
+  - Papers reporting a mutation that alters ADE should record the effect direction carefully:
+    mutations that increase ADE are negative (pathogen-favouring); those that reduce ADE
+    are positive.
+
+  ASSAYS AND EVIDENCE
+  - Plaque reduction neutralization test (PRNT): gold standard; PRNT50 (50% reduction) or
+    PRNT90 commonly reported; units = reciprocal serum dilution titre.
+  - Focus reduction neutralization test (FRNT).
+  - Enzyme-linked immunosorbent assay (ELISA) for NS1 antigenaemia.
+  - Reporter virus particle (RVP) assay: safer high-throughput neutralization surrogate.
+  - Mouse lethality, AG129 mouse model (IFN-α/β and IFN-γ receptor double-knockout) for
+    dengue; IFNAR-/- mice for ZIKV; AG6 mice for some flaviviruses.
+
+  EFFECT TYPES
+  - Antigenic variation / immune escape: reduced PRNT titre against reference antisera or mAbs.
+  - Receptor binding: changes in attachment to host cell receptors (AXL, TYRO3, DC-SIGN).
+  - Replication fitness: growth kinetics, plaque size, viral yield in Vero, C6/36, or primary
+    human cells.
+  - Virulence / neurovirulence: morbidity and mortality in animal models.
+  - ADE susceptibility: change in enhancement titre or efficiency.
+  - Drug susceptibility: NS3 or NS5 inhibitor sensitivity (IC50/EC50 fold-change).
+
+extraction_rules:
+  - >-
+    Serotype and strain: dengue papers often report mutations across DENV-1 to DENV-4.
+    Record the serotype (DENV-1 through DENV-4) in the subtype field and the specific
+    strain/isolate (if named) in the strain field. Do not conflate serotype with genotype.
+  - >-
+    E protein position numbering: DENV E positions are numbered in the mature protein after
+    signal-peptide cleavage. Different papers may use polyprotein coordinates; if the paper
+    specifies its numbering, record it in the numbering field. Default to mature E numbering.
+  - >-
+    Domain attribution: when a paper localises a mutation to DI, DII, or DIII of the E
+    protein, include this in any free-text annotation field if available.
+  - >-
+    prM/M: mutations may be reported in the precursor "prM" or the mature "M"; treat them as
+    the same protein but record the name as the paper uses it.
+  - >-
+    Parent vs mutant: when two viruses are compared, the parental or wild-type isolate is the
+    reference (neutral) strain; the mutant or escape mutant is the variant strain.
+  - >-
+    ADE: a mutation that increases ADE should be coded as effect_direction negative (it
+    favours the pathogen). A mutation that abolishes or reduces ADE is positive.
+  - >-
+    Effect direction: in every record output the key effect_direction as exactly one of
+    negative, positive, neutral or unknown. Use unknown rather than guessing.
+  - >-
+    Neutral_AA and Negative_AA are assigned by code from the mutation and effect_direction.
+    Do not raise issues about these fields.
+
+identity_roles:
+  - role: mutation
+    field_patterns: ['(?i)^mutations?$', '(?i)^substitutions?$']
+  - role: protein
+    field_patterns: ['(?i)^protein$', '(?i)^gene$']
+  - role: subtype
+    field_patterns: ['(?i)^sub_?type$', '(?i)^serotype$']
+
+post_processors: [residue_pair_by_direction]
+
+glossary_roles:
+  - role: strain_neutral
+    field_patterns:
+      - '(?i)^strain_?neutral$'
+      - '(?i)^(wild_?type|background|parent(al)?|reference)_?strain$'
+  - role: subtype
+    field_patterns: ['(?i)^sub_?type$', '(?i)^serotype$']
+  - role: numbering
+    field_patterns:
+      - '(?i)^numbering(_?scheme)?$'
+      - '(?i)^aa_?numbering$'
+      - '(?i)^position_?numbering$'
+
+field_roles:
+  mutation: ['(?i)^mutations?$', '(?i)^substitutions?$']
+  neutral_residue: ['(?i)^neutral_?aa$', '(?i)^(wt|wild_?type|reference|parent(al)?|neutral)_?(aa|residue)$']
+  negative_residue: ['(?i)^negative_?aa$', '(?i)^(mut|mutant|alternate|alt|variant)_?(aa|residue)$']
+
+field_specs:
+  - name: mutation
+    pattern: "^[A-Z]\\d+[A-Z]$"
+  - name: protein
+    enum: [C, prM, M, E, NS1, NS2A, NS2B, NS3, NS4A, NS4B, NS5]
+  - name: Effects
+    enum: [Antigenic Escape, ADE, Virulence, Receptor Binding, Replication Fitness,
+           Drug Resistance, Neurovirulence, Other]
+  - name: Interaction
+    enum: [none, antibody, hostProtein, drug, receptor, nucleic_acids, other]
+
+table_row_patterns:
+  - "^[A-Z]\\d{1,4}[A-Z]?\\b"
+  - "DENV[1-4]"
+  - "ZIKV"
+  - "WNV"

@@ -1,0 +1,1384 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Windshear — Pipeline Flowchart</title>
+<style>
+  :root{
+    --bg:#f3f0fb;
+    --card:#ffffff;
+    --ink:#1f2430;
+    --ink2:#4b5563;
+    --ink3:#6b7280;
+    --line:#e5e7eb;
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:var(--bg);
+    color:var(--ink);
+    font-family:"Segoe UI",Inter,-apple-system,BlinkMacSystemFont,Roboto,Helvetica,Arial,sans-serif;
+    font-size:14px;
+    line-height:1.5;
+    -webkit-font-smoothing:antialiased;
+    padding:34px 22px 70px;
+  }
+  .sheet{
+    max-width:1320px;
+    margin:0 auto;
+    background:var(--card);
+    border-radius:20px;
+    box-shadow:0 1px 2px rgba(16,24,40,.05),0 18px 44px -18px rgba(16,24,40,.22);
+    padding:34px 34px 40px;
+  }
+  header.top{margin-bottom:22px}
+  header.top h1{
+    margin:0;
+    font-size:25px;
+    letter-spacing:-.02em;
+    font-weight:750;
+  }
+  header.top h1 span{color:#8b5cf6}
+  header.top p{
+    margin:7px 0 0;
+    color:var(--ink3);
+    font-size:13px;
+    max-width:900px;
+  }
+  .meta{
+    display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;
+  }
+  .chip{
+    font-size:11px;font-weight:600;letter-spacing:.02em;
+    background:#f5f3ff;color:#6d28d9;border:1px solid #ddd6fe;
+    border-radius:999px;padding:3px 10px;
+  }
+  .chip.g{background:#ecfdf5;color:#047857;border-color:#a7f3d0}
+  .chip.o{background:#fffbeb;color:#b45309;border-color:#fde68a}
+  .chip.b{background:#eff6ff;color:#1d4ed8;border-color:#bfdbfe}
+
+  /* ---------- legend ---------- */
+  .legend{
+    display:flex;flex-wrap:wrap;gap:18px;align-items:center;
+    padding:11px 14px;margin:0 0 18px;
+    background:#fafafb;border:1px solid var(--line);border-radius:11px;
+    font-size:11.5px;color:var(--ink3);
+  }
+  .legend .lg{display:inline-flex;align-items:center;gap:6px}
+  .legend i{
+    width:15px;height:11px;border-radius:3px;border:1.5px solid #9ca3af;background:#fff;
+    display:inline-block;flex:none;
+  }
+  .legend i.dia{
+    width:12px;height:12px;border-radius:2px;border:none;background:#c4b5fd;
+    clip-path:polygon(50% 0,100% 50%,50% 100%,0 50%);
+  }
+  .legend i.dash{border-style:dashed;border-color:#9ca3af;background:#fff}
+
+  /* ---------- diagram ---------- */
+  .diagram-scroll{overflow-x:auto;padding-bottom:6px}
+  #diagram{
+    position:relative;
+    display:grid;
+    grid-template-columns:repeat(4,minmax(0,1fr));
+    gap:56px;
+    min-width:1180px;
+  }
+  #wires{
+    position:absolute;left:0;top:0;
+    pointer-events:none;
+    z-index:1;
+    overflow:visible;
+  }
+  .lane{
+    position:relative;
+    display:flex;flex-direction:column;
+    border-radius:14px;
+    background:var(--lane-p);
+    border:1px solid var(--lane-b);
+    z-index:0;
+  }
+  .lane[data-lane="1"]{--lane:#f59e0b;--lane-h:#fef3c7;--lane-p:#fffdf6;--lane-b:#fde68a;--lane-d:#b45309}
+  .lane[data-lane="2"]{--lane:#8b5cf6;--lane-h:#ede9fe;--lane-p:#fcfaff;--lane-b:#ddd6fe;--lane-d:#6d28d9}
+  .lane[data-lane="3"]{--lane:#3b82f6;--lane-h:#dbeafe;--lane-p:#f8fbff;--lane-b:#bfdbfe;--lane-d:#1d4ed8}
+  .lane[data-lane="4"]{--lane:#10b981;--lane-h:#d1fae5;--lane-p:#f7fefb;--lane-b:#a7f3d0;--lane-d:#047857}
+
+  .lane-head{
+    border-radius:13px 13px 0 0;
+    background:var(--lane-h);
+    border-bottom:1px solid var(--lane-b);
+    padding:10px 14px 11px;
+    font-size:12px;font-weight:750;
+    letter-spacing:.075em;text-transform:uppercase;
+    color:var(--lane-d);
+  }
+  .lane-head small{
+    display:block;margin-top:2px;
+    font-size:10.5px;font-weight:500;
+    letter-spacing:.01em;text-transform:none;
+    opacity:.78;
+  }
+  .lane-body{
+    padding:18px;
+    display:flex;flex-direction:column;
+    gap:26px;
+    flex:1;
+  }
+
+  .node{
+    position:relative;
+    background:#fff;
+    border:1.5px solid var(--lane);
+    border-radius:11px;
+    padding:9px 11px;
+    text-align:center;
+    box-shadow:0 1px 2px rgba(16,24,40,.06);
+    z-index:2;
+  }
+  .node-title{
+    font-size:12.5px;font-weight:650;line-height:1.25;color:var(--ink);
+  }
+  .node-sub{
+    margin-top:3px;
+    font-size:10.5px;line-height:1.4;color:var(--ink3);
+  }
+  .node-sub code,.node-title code{
+    font-family:var(--mono);font-size:9.8px;
+    background:#f3f4f6;border-radius:4px;padding:0 3px;color:#374151;
+  }
+  .node.pill{border-radius:999px;padding:8px 14px}
+  .node.terminal{background:#fff;border-width:2px}
+  .node.mute{border-color:#d1d5db;background:#fafafa}
+  .node.mute .node-title{color:#4b5563}
+  .node.bad{border-color:#fca5a5;background:#fef2f2}
+  .node.bad .node-title{color:#b91c1c}
+  .node.bad .node-sub code{background:#fee2e2;color:#991b1b}
+  .node.good{border-color:#6ee7b7;background:#ecfdf5}
+  .node.good .node-title{color:#047857}
+  .node.note{
+    border-style:dashed;border-color:#d1d5db;background:#fbfbfc;
+    box-shadow:none;
+  }
+  .node.note .node-title{color:#6b7280;font-size:11.5px}
+  .node.note .node-sub{font-size:10px}
+
+  .diamond{
+    height:106px;
+    border:none;background:transparent;box-shadow:none;
+    padding:0;
+    display:grid;place-items:center;
+  }
+  .diamond::before{
+    content:"";position:absolute;inset:0;
+    background:var(--lane);
+    clip-path:polygon(50% 0,100% 50%,50% 100%,0 50%);
+    opacity:.92;
+  }
+  .diamond::after{
+    content:"";position:absolute;inset:2.2px;
+    background:#fff;
+    clip-path:polygon(50% 0,100% 50%,50% 100%,0 50%);
+  }
+  .diamond-label{
+    position:relative;z-index:3;
+    max-width:104px;
+    font-size:11px;font-weight:650;line-height:1.2;
+    color:var(--ink);text-align:center;
+  }
+  .diamond-label small{
+    display:block;margin-top:2px;
+    font-size:9.3px;font-weight:500;color:var(--ink3);line-height:1.25;
+  }
+
+  .row{display:flex;gap:24px;align-items:center}
+  .row > .node{flex:1 1 0;min-width:0}
+
+  .divider{
+    display:flex;align-items:center;gap:9px;
+    font-size:9.3px;font-weight:650;
+    letter-spacing:.11em;text-transform:uppercase;
+    color:#9ca3af;
+  }
+  .divider::before,.divider::after{content:"";flex:1;height:1px;background:var(--line)}
+
+  /* ---------- details ---------- */
+  .section-head{
+    margin:44px 0 6px;
+    padding-top:26px;
+    border-top:1px solid var(--line);
+  }
+  .section-head h2{
+    margin:0;font-size:19px;letter-spacing:-.015em;font-weight:750;
+  }
+  .section-head p{margin:6px 0 0;color:var(--ink3);font-size:12.5px}
+
+  .lane-group{margin-top:26px}
+  .lane-group > h3{
+    display:flex;align-items:center;gap:9px;
+    margin:0 0 12px;
+    font-size:12px;font-weight:750;
+    letter-spacing:.08em;text-transform:uppercase;
+    color:var(--lane-d);
+  }
+  .lane-group > h3::before{
+    content:"";width:9px;height:9px;border-radius:3px;background:var(--lane);flex:none;
+  }
+  .lane-group > h3::after{
+    content:"";flex:1;height:1px;background:var(--line);
+  }
+  .lane-group[data-lane="1"]{--lane:#f59e0b;--lane-d:#b45309}
+  .lane-group[data-lane="2"]{--lane:#8b5cf6;--lane-d:#6d28d9}
+  .lane-group[data-lane="3"]{--lane:#3b82f6;--lane-d:#1d4ed8}
+  .lane-group[data-lane="4"]{--lane:#10b981;--lane-d:#047857}
+
+  .step{
+    background:#fff;
+    border:1px solid var(--line);
+    border-left:4px solid var(--lane);
+    border-radius:10px;
+    padding:14px 17px 15px;
+    margin-bottom:11px;
+  }
+  .step h4{
+    margin:0 0 9px;
+    font-size:13.5px;font-weight:700;letter-spacing:-.005em;
+  }
+  .step h4 em{
+    font-style:normal;font-weight:600;font-size:10.5px;
+    color:var(--lane-d);background:var(--lane-h, #f3f4f6);
+    border-radius:5px;padding:1px 6px;margin-left:7px;
+    vertical-align:1px;
+  }
+  .step dl{
+    display:grid;
+    grid-template-columns:88px minmax(0,1fr);
+    gap:7px 14px;
+    margin:0;
+    font-size:12.5px;
+  }
+  .step dt{
+    font-size:9.8px;font-weight:750;
+    letter-spacing:.07em;text-transform:uppercase;
+    color:#9ca3af;padding-top:3px;
+  }
+  .step dd{margin:0;color:var(--ink2);line-height:1.55}
+  .step dd code{
+    font-family:var(--mono);font-size:11px;
+    background:#f3f4f6;border-radius:4px;padding:1px 4px;color:#374151;
+  }
+  .step dd b{color:var(--ink);font-weight:650}
+  .step dd ul{margin:0;padding-left:16px}
+  .step dd li{margin:2px 0}
+
+  /* ---------- config table ---------- */
+  .table-wrap{overflow-x:auto;margin-top:14px;border:1px solid var(--line);border-radius:11px}
+  table{border-collapse:collapse;width:100%;font-size:12px;min-width:820px}
+  thead th{
+    background:#fafafb;
+    text-align:left;
+    font-size:9.8px;font-weight:750;
+    letter-spacing:.07em;text-transform:uppercase;
+    color:#9ca3af;
+    padding:10px 12px;
+    border-bottom:1px solid var(--line);
+    white-space:nowrap;
+  }
+  tbody td{
+    padding:8px 12px;
+    border-bottom:1px solid #f3f4f6;
+    vertical-align:top;
+    color:var(--ink2);
+  }
+  tbody tr:last-child td{border-bottom:none}
+  tbody tr:hover td{background:#fcfcfd}
+  td.var{font-family:var(--mono);font-size:11px;color:#111827;font-weight:600;white-space:nowrap}
+  td.num{font-family:var(--mono);font-size:11px;white-space:nowrap}
+  td.num.diff{color:#b45309;font-weight:700}
+  td.num.dead{color:#b91c1c;text-decoration:line-through;text-decoration-thickness:1px}
+  td.num.same{color:#9ca3af}
+  td.use{font-size:11.5px;color:var(--ink3)}
+
+  .foot{
+    display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));
+    gap:12px;margin-top:22px;
+  }
+  .foot .card{
+    background:#fafafb;border:1px solid var(--line);border-radius:11px;
+    padding:13px 15px;
+  }
+  .foot .card h5{
+    margin:0 0 6px;font-size:11px;font-weight:750;
+    letter-spacing:.07em;text-transform:uppercase;color:#6b7280;
+  }
+  .foot .card p{margin:0;font-size:12px;color:var(--ink2);line-height:1.55}
+  .foot .card code{
+    font-family:var(--mono);font-size:10.8px;
+    background:#eef0f3;border-radius:4px;padding:1px 4px;
+  }
+
+  footer.page{
+    margin-top:34px;padding-top:18px;border-top:1px solid var(--line);
+    font-size:11.5px;color:#9ca3af;
+    display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;
+  }
+
+  @media print{
+    body{background:#fff;padding:0}
+    .sheet{box-shadow:none;border-radius:0;padding:0}
+    .diagram-scroll{overflow:visible}
+    #diagram{min-width:0}
+    .step{break-inside:avoid}
+  }
+</style>
+</head>
+<body>
+<div class="sheet">
+
+  <header class="top">
+    <h1>Windshear <span>&mdash; end-to-end pipeline</span></h1>
+    <p>Query in, structured mutation dataset out. Four swimlanes: ingestion &amp; search, the per-paper LangGraph agent, persistence &amp; optional sequence alignment, and the run outcome. Every node below maps to real code in <code>mcp_extraction/</code>; defaults are taken from <code>mcp_extraction/config.py</code> and compared against <code>.env.example</code> and the active <code>.env</code>. Sequence alignment runs in a separate <code>mcp_seq_alignment</code> server.</p>
+    <div class="meta">
+      <span class="chip o">MCP stdio + LangGraph</span>
+      <span class="chip">PubMed / PMC / Europe PMC / Unpaywall</span>
+      <span class="chip b">File store (TSV/JSON/JSONL + zip)</span>
+      <span class="chip g">Optional MAFFT alignment (separate MCP server)</span>
+      <span class="chip">Glossary &amp; derive post-processors</span>
+    </div>
+  </header>
+
+  <div class="legend">
+    <span class="lg"><i></i> process</span>
+    <span class="lg"><i class="dia"></i> decision</span>
+    <span class="lg"><i class="dash"></i> guard / note</span>
+    <span class="lg"><i style="border-color:#dc2626;background:#fef2f2"></i> failure path</span>
+    <span class="lg"><i style="border-color:#059669;background:#ecfdf5"></i> success path</span>
+    <span class="lg" style="margin-left:auto;color:#9ca3af">arrows are drawn at runtime &middot; resize-safe</span>
+  </div>
+
+  <div class="diagram-scroll">
+    <div id="diagram">
+      <svg id="wires" aria-hidden="true"></svg>
+
+      <!-- ================= LANE 1 ================= -->
+      <div class="lane" data-lane="1">
+        <div class="lane-head">Ingest &amp; Search<small>API &middot; domain &middot; PubMed &middot; full text</small></div>
+        <div class="lane-body">
+
+          <div class="node pill terminal" id="n-start">
+            <div class="node-title">START</div>
+            <div class="node-sub"><code>run_extraction_query</code> MCP tool</div>
+          </div>
+
+          <div class="node" id="n-domain">
+            <div class="node-title">Detect domain pack</div>
+            <div class="node-sub">keyword triggers &rarr; <code>virology.yaml</code></div>
+          </div>
+
+          <div class="node diamond" id="n-idq">
+            <span class="diamond-label">Identifier query?<small>PMID &middot; PMCID &middot; DOI</small></span>
+          </div>
+
+          <div class="row">
+            <div class="node" id="n-idlookup">
+              <div class="node-title">Exact field lookup</div>
+              <div class="node-sub"><code>[UID]</code> <code>[PMCID]</code> <code>[DOI]</code></div>
+            </div>
+            <div class="node" id="n-reform">
+              <div class="node-title">LLM reformulate</div>
+              <div class="node-sub">&le; 6 variants &middot; 500 tok</div>
+            </div>
+          </div>
+
+          <div class="node" id="n-pubmed">
+            <div class="node-title">PubMed esearch + efetch</div>
+            <div class="node-sub">retmax 10 &times; 5 = 50 &middot; dedupe DOI &rarr; title</div>
+          </div>
+
+          <div class="node" id="n-rank">
+            <div class="node-title">LLM rank</div>
+            <div class="node-sub">1 call &middot; 4000 tok &middot; target <b>N + 2</b></div>
+          </div>
+
+          <div class="node" id="n-fetch">
+            <div class="node-title">Full-text fetch chain</div>
+            <div class="node-sub">6 steps &middot; first success wins &middot; conc. 3</div>
+          </div>
+
+          <div class="row">
+            <div class="node diamond" id="n-fetched">
+              <span class="diamond-label">Full text found?<small>any step</small></span>
+            </div>
+            <div class="node bad" id="n-fetchfail">
+              <div class="node-title">FAILED</div>
+              <div class="node-sub"><code>fetch_failed</code></div>
+            </div>
+          </div>
+
+          <div class="node" id="n-trim">
+            <div class="node-title">Trim to N</div>
+            <div class="node-sub">overflow &rarr; <code>trimmed</code></div>
+          </div>
+
+          <div class="divider">alternate entry</div>
+
+          <div class="node pill terminal mute" id="n-pdf">
+            <div class="node-title">run_extraction_pdf</div>
+            <div class="node-sub">MCP tool &middot; base64 PDF bytes</div>
+          </div>
+
+          <div class="node" id="n-pdfval">
+            <div class="node-title">Validate + extract PDF</div>
+            <div class="node-sub"><code>%PDF-</code> magic &middot; PyMuPDF &middot; clean</div>
+          </div>
+
+        </div>
+      </div>
+
+      <!-- ================= LANE 2 ================= -->
+      <div class="lane" data-lane="2">
+        <div class="lane-head">Per-Paper Agent<small>LangGraph decide loop</small></div>
+        <div class="lane-body">
+
+          <div class="node" id="n-agent">
+            <div class="node-title">Build StateGraph</div>
+            <div class="node-sub">1 paper at a time &middot; recursion <code>2N+10</code></div>
+          </div>
+
+          <div class="row">
+            <div class="node diamond" id="n-hastext">
+              <span class="diamond-label">Full text?<small>pre-check</small></span>
+            </div>
+            <div class="node bad" id="n-notext">
+              <div class="node-title">FAILED</div>
+              <div class="node-sub"><code>no_full_text</code><br>no LLM call</div>
+            </div>
+          </div>
+
+          <div class="node" id="n-glossary">
+            <div class="node-title">Glossary extraction</div>
+            <div class="node-sub">1 LLM call &middot; {abbrev&rarr;canonical} &middot; fail-soft</div>
+          </div>
+
+          <div class="node" id="n-decide">
+            <div class="node-title">decide</div>
+            <div class="node-sub">LLM picks next action + args</div>
+          </div>
+
+          <div class="node diamond" id="n-route">
+            <span class="diamond-label">route_after_decide<small>forced_review &middot; pure routing</small></span>
+          </div>
+
+          <div class="row">
+            <div class="node" id="n-tools">
+              <div class="node-title">Toolbox</div>
+              <div class="node-sub">
+                <code>extract</code> <code>critique</code> <code>repair</code><br>
+                <code>review_repair</code> <code>lookup</code>
+              </div>
+            </div>
+            <div class="node" id="n-finalize">
+              <div class="node-title">finalize</div>
+              <div class="node-sub">accept / quarantine &middot; generation check</div>
+            </div>
+          </div>
+
+          <div class="node" id="n-auto">
+            <div class="node-title">Auto-checks</div>
+            <div class="node-sub">drop deleted &middot; dedupe &middot; post-processors &middot; re-stamp <code>r1..rN</code></div>
+          </div>
+
+          <div class="node" id="n-quote">
+            <div class="node-title">Quote check</div>
+            <div class="node-sub">mutation digits must appear in text</div>
+          </div>
+
+          <div class="row">
+            <div class="node diamond" id="n-quar">
+              <span class="diamond-label">Quarantine?<small>flag &middot; error &middot; schema</small></span>
+            </div>
+            <div class="node bad" id="n-quarantined">
+              <div class="node-title">QUARANTINED</div>
+              <div class="node-sub">kept, not exported</div>
+            </div>
+          </div>
+
+          <div class="node good" id="n-accepted">
+            <div class="node-title">ACCEPTED</div>
+            <div class="node-sub">goes to dataset</div>
+          </div>
+
+          <div class="node note" id="n-guards">
+            <div class="node-title">Guards &amp; budgets</div>
+            <div class="node-sub">
+              invalid streak &ge; 2 &rarr; force critique<br>
+              repair stalls &ge; 2 &rarr; drop issues<br>
+              critique rounds &ge; max (2) &rarr; cap critique<br>
+              same-tool streak &ge; 2 &rarr; remove from legal<br>
+              budget spent &rarr; finalize
+            </div>
+          </div>
+
+        </div>
+      </div>
+
+      <!-- ================= LANE 3 ================= -->
+      <div class="lane" data-lane="3">
+        <div class="lane-head">Persist &amp; Align<small>file store &middot; dataset &middot; mapper</small></div>
+        <div class="lane-body">
+
+          <div class="node" id="n-persist">
+            <div class="node-title">Persist paper row</div>
+            <div class="node-sub">status &middot; finish_reason &middot; counts</div>
+          </div>
+
+          <div class="node" id="n-dataset">
+            <div class="node-title">Write dataset</div>
+            <div class="node-sub">ACCEPTED only &middot; skips quarantined</div>
+          </div>
+
+          <div class="node diamond" id="n-alignq">
+            <span class="diamond-label">Alignment enabled?<small>tri-state</small></span>
+          </div>
+
+          <div class="node" id="n-template">
+            <div class="node-title">Resolve template</div>
+            <div class="node-sub">per-run &rarr; dataset default</div>
+          </div>
+
+          <div class="node" id="n-records">
+            <div class="node-title">Build ExtractedRecords</div>
+            <div class="node-sub">needs mutation + protein</div>
+          </div>
+
+          <div class="node" id="n-mapper">
+            <div class="node-title">MutationMapper</div>
+            <div class="node-sub">MAFFT + NCBI resolver</div>
+          </div>
+
+          <div class="node" id="n-merge">
+            <div class="node-title">Merge <code>alignment_*</code></div>
+            <div class="node-sub">into records + dataset rows</div>
+          </div>
+
+          <div class="node" id="n-artifacts">
+            <div class="node-title">Write artifacts</div>
+            <div class="node-sub">JSON &middot; CSV &middot; log &middot; FASTA</div>
+          </div>
+
+          <div class="node" id="n-db">
+            <div class="node-title">Write run files</div>
+            <div class="node-sub">run.json &middot; papers.tsv &middot; events.jsonl &rarr; zip</div>
+          </div>
+
+        </div>
+      </div>
+
+      <!-- ================= LANE 4 ================= -->
+      <div class="lane" data-lane="4">
+        <div class="lane-head">Run Outcome<small>status &middot; result &middot; usage</small></div>
+        <div class="lane-body">
+
+          <div class="node" id="n-status">
+            <div class="node-title">Terminal status</div>
+            <div class="node-sub">FAILED &middot; PARTIAL &middot; COMPLETED</div>
+          </div>
+
+          <div class="row">
+            <div class="node good" id="n-completed">
+              <div class="node-title">COMPLETED</div>
+              <div class="node-sub">all papers ok</div>
+            </div>
+            <div class="node" id="n-partial">
+              <div class="node-title">PARTIAL</div>
+              <div class="node-sub">some failed</div>
+            </div>
+          </div>
+
+          <div class="row">
+            <div class="node bad" id="n-failed">
+              <div class="node-title">FAILED</div>
+              <div class="node-sub">all failed</div>
+            </div>
+            <div class="node" id="n-cancelled">
+              <div class="node-title">CANCELLED</div>
+              <div class="node-sub">user cancel</div>
+            </div>
+          </div>
+
+          <div class="node" id="n-result">
+            <div class="node-title">RunResult (MCP response)</div>
+            <div class="node-sub">records &middot; events &middot; usage</div>
+          </div>
+
+          <div class="node pill terminal" id="n-end">
+            <div class="node-title">END</div>
+            <div class="node-sub"><code>get_run</code> MCP tool</div>
+          </div>
+
+          <div class="node note" id="n-usage">
+            <div class="node-title">Usage counters</div>
+            <div class="node-sub">
+              <code>llm_calls</code> <code>llm_tokens</code><br>
+              <code>llm_duration_ms</code> <code>failed_calls</code>
+            </div>
+          </div>
+
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- ================= DETAILS ================= -->
+  <div class="section-head">
+    <h2>Step reference</h2>
+    <p>What each node does, where it lives in the code, which LLM call it makes, and the defaults that govern it.</p>
+  </div>
+
+  <!-- ---------- LANE 1 ---------- -->
+  <div class="lane-group" data-lane="1">
+    <h3>Lane 1 &mdash; Ingest &amp; Search</h3>
+
+    <article class="step">
+      <h4>1. MCP entry &amp; run creation <em>n-start</em></h4>
+      <dl>
+        <dt>Does</dt>
+        <dd>Accepts MCP tool call <code>run_extraction_query</code> (JSON <code>RunRequest</code>) or <code>run_extraction_pdf</code> (base64-encoded PDF bytes). Mints <code>run_id = uuid4().hex[:12]</code>, registers the run with status <code>RUNNING</code>, launches <code>execute_run</code> as a background asyncio task, and returns the run id immediately.</dd>
+        <dt>Code</dt>
+        <dd><code>mcp_extraction/mcp/extraction.py</code></dd>
+        <dt>Defaults</dt>
+        <dd><code>UPLOAD_MAX_BYTES</code> &mdash; code default <b>52,428,800</b> (50&nbsp;MB), but <code>.env.example</code> and the active <code>.env</code> both set <b>10,000,000</b> (10&nbsp;MB). The env value wins.</dd>
+        <dt>MCP tools</dt>
+        <dd><code>run_extraction_query</code> &middot; <code>run_extraction_pdf</code> &middot; <code>get_run</code> &middot; <code>get_run_events</code> &middot; <code>cancel_run</code> &middot; <code>get_run_tsv</code> &middot; <code>create_dataset</code> &middot; <code>list_datasets</code> &middot; <code>get_dataset_records</code></dd>
+      </dl>
+    </article>
+
+    <article class="step">
+      <h4>2. Domain pack detection <em>n-domain</em></h4>
+      <dl>
+        <dt>Does</dt>
+        <dd>Scores keyword triggers over the goal plus every field description. One or more hits selects a pack. The pack injects two prompt blocks: <code>domain_knowledge</code> (background the model should assume) and <code>extraction_rules</code> (mapping conventions such as how to normalise a mutation string).</dd>
+        <dt>Code</dt>
+        <dd><code>mcp_extraction/domain/domains.py</code>, <code>mcp_extraction/domain/packs/virology.yaml</code></dd>
+        <dt>Defaults</dt>
+        <dd>Only <code>virology.yaml</code> ships today. No trigger match &rarr; the generic engine runs with no domain block; nothing fails.</dd>
+      </dl>
+    </article>
+
+    <article class="step">
+      <h4>3. Query preparation <em>n-idq &rarr; n-idlookup / n-reform</em></h4>
+      <dl>
+        <dt>Does</dt>
+        <dd>If the query is a bare identifier &mdash; a 6&ndash;9 digit PMID, a <code>PMC&hellip;</code> id, or a DOI &mdash; it is converted to an exact field-tagged term (<code>[UID]</code>, <code>[PMCID]</code>, <code>[DOI]</code>) and reformulation is skipped entirely. Otherwise one LLM call rewrites the goal into up to six search variants; on failure it falls back to <code>[query]</code>.</dd>
+        <dt>Code</dt>
+        <dd><code>mcp_extraction/pipeline/orchestrator._prepare_query_papers</code>, <code>mcp_extraction/sources/pubmed.identifier_term</code></dd>
+        <dt>LLM</dt>
+        <dd><code>max_tokens=500</code>, <code>call_type="reformulate"</code></dd>
+      </dl>
+    </article>
+
+    <article class="step">
+      <h4>4. PubMed search &amp; dedupe <em>n-pubmed</em></h4>
+      <dl>
+        <dt>Does</dt>
+        <dd>esearch with <code>" OR ".join(f"({v})")</code> over the variants, <code>sort=relevance</code>, then efetch for abstracts and metadata. Results are deduped by DOI first, then by normalised title.</dd>
+        <dt>Code</dt>
+        <dd><code>mcp_extraction/sources/pubmed.py</code> (<code>search</code>, <code>search_variants</code>, <code>search_identifier</code>)</dd>
+        <dt>Defaults</dt>
+        <dd><code>retmax = SEARCH_RESULTS_PER_ROUND &times; SEARCH_POOL_MULTIPLIER</code> = <b>10 &times; 5 = 50</b>. NCBI calls are paced by <code>NCBILimiter</code> at <code>NCBI_MAX_RPS = 3.0</code>.</dd>
+      </dl>
+    </article>
+
+    <article class="step">
+      <h4>5. LLM ranking <em>n-rank</em></h4>
+      <dl>
+        <dt>Does</dt>
+        <dd>A single call scores the pool against the goal and returns <code>{"selected":[{external_id, reason}], "rejected_note": &hellip;}</code>. Abstracts are truncated to 1,200 characters each. The target is <b>N + 2</b> &mdash; two extra papers are carried as a fetch buffer.</dd>
+        <dt>Code</dt>
+        <dd><code>mcp_extraction/agent/ranker.py</code></dd>
+        <dt>LLM</dt>
+        <dd><code>max_tokens=4000</code>, <code>call_type="rank"</code></dd>
+        <dt>Fallbacks</dt>
+        <dd>Unparseable reply &rarr; first <code>target</code> papers in pool order. Fewer than target &rarr; padded from pool order. Zero selected &rarr; <code>NoRelevantPapers</code>, run ends <code>FAILED</code>.</dd>
+      </dl>
+    </article>
+
+    <article class="step">
+      <h4>6. Full-text fetch chain <em>n-fetch &rarr; n-fetched</em></h4>
+      <dl>
+        <dt>Does</dt>
+        <dd>Walks an ordered chain and stops at the first success: <code>pmc_efetch</code> &rarr; <code>pmc_article_html</code> &rarr; <code>europepmc_xml</code> &rarr; <code>unpaywall</code> &rarr; <code>europepmc_pdf</code> &rarr; <code>paper_url</code>. Bot-gate pages (Cloudflare / captcha markers) are detected and retried; PMC abstract-only responses are rejected via a restriction marker and a missing <code>&lt;body&gt;</code>.</dd>
+        <dt>Code</dt>
+        <dd><code>mcp_extraction/fetcher.py</code> &mdash; <code>_STEPS</code>, <code>fetch_full_text</code></dd>
+        <dt>Defaults</dt>
+        <dd><code>FETCH_CONCURRENCY = 3</code> &middot; <code>HTTP_TIMEOUT = 20</code> &middot; bot-gate retries <b>5</b> with <b>2.0&nbsp;s</b> delay &middot; retryable statuses <code>{403, 429, 503}</code> &middot; <code>UNPAYWALL_EMAIL</code> (empty in code and <code>.env.example</code>; set in the active <code>.env</code>).</dd>
+      </dl>
+    </article>
+
+    <article class="step">
+      <h4>7. Trim, failure marking &amp; the PDF path <em>n-trim / n-fetchfail / n-pdf &rarr; n-pdfval</em></h4>
+      <dl>
+        <dt>Does</dt>
+        <dd>Successful fetches are trimmed to exactly N; overflow papers are kept but stamped <code>ingest_error = "trimmed: fetch buffer exceeded target N"</code>. Papers whose fetch failed are persisted as <code>FAILED</code> / <code>fetch_failed</code>. If every fetch fails the run raises <code>AllFetchesFailed</code>.</dd>
+        <dt>PDF path</dt>
+        <dd>Uploads are validated for size and the <code>%PDF-</code> magic bytes, extracted with PyMuPDF, then cleaned: NFKC normalisation, ligature repair, header/footer and page-number removal, de-hyphenation, <code>&plusmn;</code> restoration. The external id becomes <code>pdf:{sha1[:12]}</code>.</dd>
+        <dt>Code</dt>
+        <dd><code>mcp_extraction/pipeline/orchestrator._validate_pdf_papers</code>, <code>mcp_extraction/pdf_text.py</code></dd>
+      </dl>
+    </article>
+  </div>
+
+  <!-- ---------- LANE 2 ---------- -->
+  <div class="lane-group" data-lane="2">
+    <h3>Lane 2 &mdash; Per-Paper Agent</h3>
+
+    <article class="step">
+      <h4>8. Agent bootstrap, identity resolution &amp; pre-checks <em>n-agent &rarr; n-hastext &rarr; n-glossary</em></h4>
+      <dl>
+        <dt>Does</dt>
+        <dd>Before the paper loop starts the orchestrator calls <code>_resolve_identity</code> (4-tier: explicit &rarr; flag &rarr; pack &rarr; default) and <code>derive.resolve_post_processors</code> to match the domain pack's deterministic processors against this run's field names. Per paper: a LangGraph <code>StateGraph</code> is built (<code>decide</code> &rarr; <code>route_after_decide</code> &rarr; <code>tool_execute</code> | <code>review_repair</code> | <code>finalize</code> | <code>END</code>). A paper with no full text short-circuits to <code>FAILED: no_full_text</code>. If <code>GLOSSARY_ENABLED</code> is true and the domain pack declares <code>glossary_roles</code>, a single LLM call scans the full text to build an <code>{abbreviation: canonical}</code> map before the decide loop starts.</dd>
+        <dt>Code</dt>
+        <dd><code>mcp_extraction/agent/extraction_agent.py</code> &mdash; <code>_build_graph</code>, <code>run_paper_agent</code>; <code>mcp_extraction/agent/glossary.py</code> &mdash; <code>agentic_glossary</code>; <code>mcp_extraction/domain/domains.py</code> &mdash; <code>resolve_identity_fields</code>; <code>mcp_extraction/agent/derive.py</code> &mdash; <code>resolve_post_processors</code></dd>
+        <dt>Defaults</dt>
+        <dd><code>AGENT_MAX_STEPS_PER_PAPER</code> &mdash; code default <b>15</b>, active <code>.env</code> <b>20</b>. Graph <code>recursion_limit = max_steps * 2 + 10</code>. <code>GLOSSARY_ENABLED = true</code> &middot; <code>GLOSSARY_TEXT_LIMIT = 20000</code>.</dd>
+      </dl>
+    </article>
+
+    <article class="step">
+      <h4>9. decide <em>n-decide</em></h4>
+      <dl>
+        <dt>Does</dt>
+        <dd>One LLM call that chooses the next action plus its arguments from the legal set. The legal set is recomputed every turn: <code>["lookup","critique","repair","review","finish"]</code>, with <code>extract</code> prepended while no records exist or the last repair deleted content records. <code>review</code> is removed once <code>review_repair_count &ge; max_review_repair_count</code>. When a forced critique is pending the set collapses to <code>["critique","finish"]</code> (or just <code>["finish"]</code> if critique is capped). <b>Critique capping</b>: critique is blocked when <code>critique_rounds &ge; max_critique_rounds</code> (default 2), or when the last critique re-raised &ge; half the issues the previous repair had already closed. <b>Loop guard</b>: an action that returned the same result 2+ times in a row is removed from the legal set for that turn.</dd>
+        <dt>Code</dt>
+        <dd><code>mcp_extraction/agent/extraction_agent._decide</code>, <code>_legal_actions</code>, <code>_parse_decision</code>, <code>_critique_capped</code></dd>
+      </dl>
+    </article>
+
+    <article class="step">
+      <h4>10. route_after_decide <em>n-route</em></h4>
+      <dl>
+        <dt>Does</dt>
+        <dd>Pure routing, no LLM. Evaluated in order:</dd>
+        <dt></dt>
+        <dd>
+          <ul>
+            <li><code>halt == "budget"</code> &rarr; <code>finalize</code></li>
+            <li>any other <code>halt</code> &rarr; <code>END</code></li>
+            <li>no decision parsed &rarr; <code>decide</code> (retry)</li>
+            <li><b>forced_review armed</b> and review cap not reached &rarr; <code>review_repair</code> (routing gate, model cannot bypass)</li>
+            <li><code>finish</code> &rarr; <code>finalize</code></li>
+            <li><code>review</code> and review cap not reached &rarr; <code>review_repair</code></li>
+            <li>illegal action &rarr; <code>decide</code></li>
+            <li>otherwise &rarr; <code>tool_execute</code></li>
+          </ul>
+        </dd>
+        <dt>Note</dt>
+        <dd><code>forced_review</code> is armed automatically when <code>extract</code> runs after a review pass (a post-review re-extraction): the new generation must be reviewed before the model can finish, so the router intercepts the very next turn.</dd>
+        <dt>Code</dt>
+        <dd><code>mcp_extraction/agent/extraction_agent.route_after_decide</code></dd>
+      </dl>
+    </article>
+
+    <article class="step">
+      <h4>11. extract <em>n-tools</em></h4>
+      <dl>
+        <dt>Does</dt>
+        <dd>Splits the full text into rolling, table-aware chunks and makes one LLM call per chunk, merging the returned records and tagging each with its <code>_chunk_index</code>. Table blocks are kept atomic with their preceding header line; overlap is prepended on line boundaries rather than cut mid-line.</dd>
+        <dt>Code</dt>
+        <dd><code>mcp_extraction/agent/agent_tools.agentic_extract</code>, <code>mcp_extraction/llm/chunking.rolling_chunks</code></dd>
+        <dt>LLM</dt>
+        <dd><code>max_tokens=8000</code>, <code>call_type="agentic_extract"</code></dd>
+        <dt>Defaults</dt>
+        <dd><code>EXTRACTION_CHUNK_SIZE = 15000</code> &middot; <code>EXTRACTION_CHUNK_OVERLAP = 1500</code></dd>
+      </dl>
+    </article>
+
+    <article class="step">
+      <h4>12. critique / repair / review_repair / lookup <em>n-tools</em></h4>
+      <dl>
+        <dt>critique</dt>
+        <dd>Reviews the current records against the text and returns a list of issues. Bounded by <code>AGENT_MAX_CRITIQUE_ROUNDS</code> (default 2). After a repair, if critique re-raises &ge; half the issues that repair closed, the critique cap fires immediately (<code>critique_capped</code>). Delete-op issues whose evidence is not a verbatim quote from the source are silently dropped before the issue list is returned. <code>max_tokens=6000</code>, <code>call_type="agentic_critique"</code>.</dd>
+        <dt>repair</dt>
+        <dd>One batched call applying <code>set</code> / <code>clear</code> / <code>delete</code> operations to fix the listed issues. All adjudicated issues (including skipped ones) are removed so they are never re-offered. Closed issue keys are stored generation-prefixed so a fresh extraction generation does not accidentally suppress critique of its new records. <code>max_tokens=6000</code>, <code>call_type="agentic_repair"</code>.</dd>
+        <dt>review_repair</dt>
+        <dd>First-class node (not a standalone tool). Runs the reviewer first, then snapshots, then builds repair issues from flagged/rejected verdicts, then repairs, then re-reviews. If verdicts did not strictly improve (fewer flag + reject), the snapshot is restored. The generation of reviewed records is stamped on each record so finalization knows which generation was actually reviewed. Bounded by <code>AGENT_MAX_REVIEW_REPAIR_COUNT</code> (default 2). <code>call_type="agentic_review"</code>.</dd>
+        <dt>lookup</dt>
+        <dd>Deterministic, no LLM: <code>search</code> the text, <code>verify_quote</code> a span, or <code>get_record</code> by id.</dd>
+        <dt>Enums</dt>
+        <dd><code>PROTEIN_ENUM</code> HA, NA, M1, M2, NS1, NS2, NP, PA, PB1, PB2 &middot; <code>EFFECTS_ENUM</code> Antigenic Drift, Virulence, Host Specificity Shift, Mild Drug Resistance, Strong Drug Resistance, Other &middot; <code>INTERACTION_ENUM</code> none, antibody, hostProtein, drug, nucleic_acids, other</dd>
+      </dl>
+    </article>
+
+    <article class="step">
+      <h4>13. Auto-checks, post-processors &amp; quote check <em>n-auto &rarr; n-quote</em></h4>
+      <dl>
+        <dt>Auto-checks</dt>
+        <dd>Runs after every mutating tool: drops records marked <code>_deleted</code> and empty records, dedupes by a composite identity key (merging with null-fill so no field is lost), then runs <b>domain post-processors</b> (<code>derive.apply_post_processors</code>), then re-stamps <code>record_id</code> as <code>r1..rN</code>. Post-processors are deterministic rules configured by the domain pack: today the virology pack declares <code>residue_pair_by_direction</code>, which fills <code>Neutral_AA</code> / <code>Negative_AA</code> from the mutation string and an <code>effect_direction</code> label the model supplies.</dd>
+        <dt>Glossary resolve</dt>
+        <dd>After every <code>extract</code> call, if a glossary was built, an LLM judgement call resolves abbreviated field values (strains, subtypes) to their canonical forms, distinguishing a genuine abbreviation from a canonical short form. <code>call_type="agentic_glossary_resolve"</code>.</dd>
+        <dt>Quote check</dt>
+        <dd>At finalization time: if a mutation matches <code>^[A-Z]\d+[A-Z]$</code>, the position digits must literally appear in the source text. Otherwise the mutation string itself is compared via loose normalisation (NFKC, dashes stripped, lowercased).</dd>
+        <dt>Code</dt>
+        <dd><code>mcp_extraction/agent/extraction_agent._run_auto_checks</code>, <code>_quote_check_records</code>; <code>mcp_extraction/agent/derive.py</code> &mdash; <code>apply_post_processors</code>; <code>mcp_extraction/agent/glossary.py</code> &mdash; <code>agentic_resolve_glossary</code></dd>
+      </dl>
+    </article>
+
+    <article class="step">
+      <h4>14. finalize &amp; quarantine <em>n-finalize &rarr; n-quar</em></h4>
+      <dl>
+        <dt>Does</dt>
+        <dd>Splits the record set into accepted and quarantined. A record is quarantined when: the reviewer flagged or rejected it, it carries an <code>error</code>, the quote check failed, the mutation violates the schema pattern, or its <code>_reviewed_generation</code> does not match the current <code>extraction_generation</code> (i.e. the record was never reviewed in its current generation &mdash; stamped <code>_review_status = "pending"</code>). The reason is written to <code>_quarantine_reason</code>.</dd>
+        <dt>Code</dt>
+        <dd><code>mcp_extraction/agent/extraction_agent._finalize</code>, <code>_finalize_node</code></dd>
+        <dt>Note</dt>
+        <dd>Quarantined records are <b>kept</b> in the run result and the paper row &mdash; they are simply never exported to the dataset. Nothing is silently dropped.</dd>
+      </dl>
+    </article>
+
+    <article class="step">
+      <h4>15. Guards &amp; budgets <em>n-guards</em></h4>
+      <dl>
+        <dt>Does</dt>
+        <dd>Deterministic rails around the LLM's choices, so a confused model cannot loop forever:</dd>
+        <dt></dt>
+        <dd>
+          <ul>
+            <li><code>invalid_action_streak &ge; 2</code> &rarr; force a critique</li>
+            <li><code>repair_stalls &ge; 2</code> &rarr; drop the unresolved issues and move on</li>
+            <li><code>critique_rounds &ge; AGENT_MAX_CRITIQUE_ROUNDS</code> (default 2) &rarr; cap critique (remove from legal)</li>
+            <li>critique re-raises &ge; 50&nbsp;% of previously closed issues &rarr; cap critique immediately (<code>critique_capped = true</code>)</li>
+            <li><code>same_tool_streak &ge; 2</code> (action returned identical result twice) &rarr; remove that action from the legal set for the current turn</li>
+            <li><code>review_repair_count &ge; AGENT_MAX_REVIEW_REPAIR_COUNT</code> (default 2) &rarr; remove review from legal</li>
+            <li>step budget exhausted &rarr; halt with <code>finish_reason = "step budget exhausted (N steps)"</code> and finalize anyway</li>
+          </ul>
+        </dd>
+        <dt>Code</dt>
+        <dd><code>mcp_extraction/agent/extraction_agent._decide</code>, <code>_legal_actions</code>, <code>_critique_capped</code>, <code>route_after_decide</code></dd>
+      </dl>
+    </article>
+  </div>
+
+  <!-- ---------- LANE 3 ---------- -->
+  <div class="lane-group" data-lane="3">
+    <h3>Lane 3 &mdash; Persist &amp; Align</h3>
+
+    <article class="step">
+      <h4>16. Paper persistence <em>n-persist</em></h4>
+      <dl>
+        <dt>Does</dt>
+        <dd>Writes the <code>papers</code> row for every paper &mdash; accepted, quarantined, trimmed or failed &mdash; with its status, <code>finish_reason</code>, step count and record counts. This is what makes partial success visible.</dd>
+        <dt>Code</dt>
+        <dd><code>mcp_extraction/pipeline/persistence.py</code>, <code>mcp_extraction/pipeline/filestore.py</code></dd>
+      </dl>
+    </article>
+
+    <article class="step">
+      <h4>17. Dataset write <em>n-dataset</em></h4>
+      <dl>
+        <dt>Does</dt>
+        <dd>Exports only <code>ACCEPTED</code> papers, and within them skips any record carrying <code>_quarantine_reason</code>. Each row is the dataset's declared fields plus <code>external_id</code>, <code>title</code>, <code>year</code>, <code>doi</code>, <code>record_index</code> and <code>extracted_at</code>. Row ids and keys are remembered so the alignment stage can update them later.</dd>
+        <dt>Code</dt>
+        <dd><code>mcp_extraction/pipeline/orchestrator._write_dataset</code>, <code>mcp_extraction/pipeline/dataset_store.py</code></dd>
+        <dt>MCP tools</dt>
+        <dd><code>create_dataset</code> &middot; <code>list_datasets</code> &middot; <code>get_dataset_records</code></dd>
+      </dl>
+    </article>
+
+    <article class="step">
+      <h4>18. Alignment &mdash; template &amp; records <em>n-alignq &rarr; n-template &rarr; n-records</em></h4>
+      <dl>
+        <dt>Does</dt>
+        <dd>Optional and fail-soft. <code>alignment_enabled</code> is tri-state: <code>None</code> means "run if a template exists", <code>False</code> skips, <code>True</code> requires it. The template resolves per-run first, then the dataset default. Records are built only from accepted, non-quarantined rows that have both a mutation and a protein. Reference FASTAs are written to <code>cache/alignment/{run_id}/</code>.</dd>
+        <dt>Code</dt>
+        <dd>Alignment is a separate MCP server (<code>mcp_seq_alignment</code>). The extraction server builds <code>ExtractedRecords</code> and calls the <code>run_alignment</code> MCP tool on the alignment server. Template is resolved per-run then dataset default.</dd>
+        <dt>Note</dt>
+        <dd>This stage never raises &mdash; a mapper failure is logged and the run still completes with its extraction results intact. The alignment server can also be called standalone via its own MCP tools: <code>run_alignment</code>, <code>validate_alignment_template</code>, <code>list_alignment_outputs</code>.</dd>
+      </dl>
+    </article>
+
+    <article class="step">
+      <h4>19. Alignment &mdash; mapper &amp; merge <em>n-mapper &rarr; n-merge &rarr; n-artifacts</em></h4>
+      <dl>
+        <dt>Does</dt>
+        <dd>Runs <code>MutationMapper</code> (<code>mcp_seq_alignment/mapper.py</code>) with MAFFT plus the NCBI resolver, writes JSON / CSV / log artifacts under <code>output/</code>, then merges each <code>alignment_{column}</code> value back into the run records and the matching dataset rows.</dd>
+        <dt>Defaults</dt>
+        <dd><code>MAPPER_REQUIRE_IDENTITY=false</code> &middot; <code>MAPPER_MIN_IDENTITY=0.0</code> (identity is informational; set &gt;0 only with <code>MAPPER_REQUIRE_IDENTITY=true</code> to hard-reject) &middot; <code>MAPPER_MIN_COVERAGE=0.85</code> &middot; <code>MAPPER_MAFFT_TIMEOUT=120</code> &middot; <code>MAPPER_NCBI_RETRIES=3</code> &middot; <code>MAPPER_NCBI_CACHE=true</code> &middot; <code>MAPPER_NCBI_OFFLINE=false</code> &middot; <code>MAPPER_LOG_LEVEL=INFO</code> &middot; optional <code>MAFFT_COMMAND</code> (e.g. <code>wsl mafft</code>) &middot; <code>NCBI_EMAIL</code> required for NCBI queries</dd>
+      </dl>
+    </article>
+
+    <article class="step">
+      <h4>20. Write run files <em>n-db</em></h4>
+      <dl>
+        <dt>Does</dt>
+        <dd>Writes the run state to plain files under <code>output/&lt;run_id&gt;/</code>: <code>run.json</code> (one run row), <code>papers.tsv</code>, <code>events.jsonl</code> (line number = event id) and <code>agent_steps.jsonl</code>. At the terminal state the directory is zipped to <code>output/&lt;run_id&gt;.zip</code> and removed. The event emitter keeps a 2,000-entry ring in memory and appends every event to <code>events.jsonl</code> and the log file.</dd>
+        <dt>Files</dt>
+        <dd><code>run.json</code> &middot; <code>papers.tsv</code> &middot; <code>events.jsonl</code> &middot; <code>agent_steps.jsonl</code> &middot; <code>datasets/&lt;name&gt;.tsv</code> + <code>.meta.json</code></dd>
+        <dt>Defaults</dt>
+        <dd><code>EVENT_RETENTION_DAYS = 30</code> (zipped runs swept at startup) &middot; <code>LOG_DIR = ./logs</code> (output root is <code>&lt;LOG_DIR&gt;/../output</code>) &middot; <code>LOG_LEVEL = INFO</code> &middot; <code>LOG_MAX_BYTES = 10485760</code> &middot; <code>LOG_BACKUP_COUNT = 5</code></dd>
+      </dl>
+    </article>
+  </div>
+
+  <!-- ---------- LANE 4 ---------- -->
+  <div class="lane-group" data-lane="4">
+    <h3>Lane 4 &mdash; Run Outcome</h3>
+
+    <article class="step">
+      <h4>21. Terminal status <em>n-status</em></h4>
+      <dl>
+        <dt>Does</dt>
+        <dd>Derives the run status from the per-paper outcomes: every paper failed &rarr; <code>FAILED</code>; some failed &rarr; <code>PARTIAL</code>; otherwise <code>COMPLETED</code>. A cancellation request short-circuits to <code>CANCELLED</code>.</dd>
+        <dt>Code</dt>
+        <dd><code>orchestrator._terminal_status</code>, <code>_failure_summary</code></dd>
+      </dl>
+    </article>
+
+    <article class="step">
+      <h4>22. RunResult, events &amp; usage <em>n-result &rarr; n-end</em></h4>
+      <dl>
+        <dt>Does</dt>
+        <dd>Assembles the final <code>RunResult</code> &mdash; accepted and quarantined records, per-paper statuses, dataset name, alignment summary &mdash; and closes the SSE stream. Usage counters <code>llm_calls</code>, <code>llm_tokens</code>, <code>llm_duration_ms</code> and <code>failed_calls</code> are attached; when <code>failed_calls &gt; 0</code> a <code>run/llm_failures</code> warning event is emitted.</dd>
+        <dt>Code</dt>
+        <dd><code>mcp_extraction/pipeline/orchestrator.execute_run</code>, <code>mcp_extraction/pipeline/events.py</code>, <code>mcp_extraction/llm/client.py</code></dd>
+        <dt>Note</dt>
+        <dd><code>LLMClient.chat</code> retries once on a truncated response with <code>max_tokens * 3</code>. Usage accounting and log writes happen in a <code>finally</code> block and are individually guarded, so observability can never mask the real error.</dd>
+      </dl>
+    </article>
+  </div>
+
+  <!-- ================= CONFIG ================= -->
+  <div class="section-head">
+    <h2>Configuration defaults</h2>
+    <p>Code default from <code>mcp_extraction/config.py</code>, the documented value in <code>.env.example</code>, and what the active <code>.env</code> actually sets. <span style="color:#b45309;font-weight:700">Orange</span> marks drift between code and env; <span style="color:#b91c1c;font-weight:700;text-decoration:line-through">struck-through</span> marks settings no code reads. Alignment-specific vars live in <code>mcp_seq_alignment/config.py</code>.</p>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Variable</th>
+          <th>Code default</th>
+          <th>.env.example</th>
+          <th>Active .env</th>
+          <th>Used by</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td class="var">LLM_URL</td><td class="num">http://localhost:8000/v1/chat/completions</td><td class="num same">same</td><td class="num diff">https://fmodel.ai.acrc.a-star.edu.sg/v1/chat/completions</td><td class="use">LLMClient</td></tr>
+        <tr><td class="var">LLM_MODEL</td><td class="num">""</td><td class="num same">""</td><td class="num diff">deepseek-v4.1-flash</td><td class="use">LLMClient</td></tr>
+        <tr><td class="var">LLM_REASONING_EFFORT</td><td class="num">low</td><td class="num same">low</td><td class="num diff">none</td><td class="use">LLMClient</td></tr>
+        <tr><td class="var">LLM_TIMEOUT</td><td class="num">300</td><td class="num same">300</td><td class="num same">300</td><td class="use">LLMClient</td></tr>
+        <tr><td class="var">HTTP_TIMEOUT</td><td class="num">20</td><td class="num same">20</td><td class="num same">20</td><td class="use">fetcher, pubmed</td></tr>
+        <tr><td class="var">NCBI_MAX_RPS</td><td class="num">3.0</td><td class="num same">3</td><td class="num same">3</td><td class="use">NCBILimiter</td></tr>
+        <tr><td class="var">FETCH_CONCURRENCY</td><td class="num">3</td><td class="num same">3</td><td class="num same">3</td><td class="use">fetch semaphore</td></tr>
+        <tr><td class="var">SEARCH_RESULTS_PER_ROUND</td><td class="num">10</td><td class="num same">10</td><td class="num same">10</td><td class="use">pool size</td></tr>
+        <tr><td class="var">SEARCH_POOL_MULTIPLIER</td><td class="num">5</td><td class="num same">5</td><td class="num same">5</td><td class="use">pool size</td></tr>
+        <tr><td class="var">AGENT_MAX_STEPS_PER_PAPER</td><td class="num">15</td><td class="num same">15</td><td class="num diff">20</td><td class="use">agent step budget</td></tr>
+        <tr><td class="var">AGENT_MAX_CRITIQUE_ROUNDS</td><td class="num">2</td><td class="num same">&mdash;</td><td class="num same">&mdash;</td><td class="use">critique cap</td></tr>
+        <tr><td class="var">AGENT_MAX_REVIEW_REPAIR_COUNT</td><td class="num">2</td><td class="num same">&mdash;</td><td class="num same">&mdash;</td><td class="use">review_repair cap</td></tr>
+        <tr><td class="var">REVIEW_BATCH_SIZE</td><td class="num">10</td><td class="num same">&mdash;</td><td class="num same">&mdash;</td><td class="use">agentic_review</td></tr>
+        <tr><td class="var">GLOSSARY_ENABLED</td><td class="num">true</td><td class="num same">&mdash;</td><td class="num same">&mdash;</td><td class="use">run_paper_agent</td></tr>
+        <tr><td class="var">GLOSSARY_TEXT_LIMIT</td><td class="num">20000</td><td class="num same">&mdash;</td><td class="num same">&mdash;</td><td class="use">agentic_glossary</td></tr>
+        <tr><td class="var">EXTRACTION_TEXT_LIMIT</td><td class="num">35000</td><td class="num same">35000</td><td class="num diff">95000</td><td class="use"><span class="num dead">unused</span></td></tr>
+        <tr><td class="var">EXTRACTION_CHUNK_SIZE</td><td class="num">15000</td><td class="num same">15000</td><td class="num same">15000</td><td class="use">rolling_chunks</td></tr>
+        <tr><td class="var">EXTRACTION_CHUNK_OVERLAP</td><td class="num">1500</td><td class="num same">1500</td><td class="num same">1500</td><td class="use">rolling_chunks</td></tr>
+        <tr><td class="var">THINKING_MAX_TOKENS_BONUS</td><td class="num">12000</td><td class="num same">12000</td><td class="num same">12000</td><td class="use"><span class="num dead">unused</span></td></tr>
+        <tr><td class="var">UPLOAD_MAX_BYTES</td><td class="num diff">52428800</td><td class="num">10000000</td><td class="num same">10000000</td><td class="use">validate_upload</td></tr>
+        <tr><td class="var">LOG_DIR</td><td class="num">./logs</td><td class="num same">same</td><td class="num same">same</td><td class="use">configure_logging</td></tr>
+        <tr><td class="var">LOG_LEVEL</td><td class="num">INFO</td><td class="num same">INFO</td><td class="num same">(unset)</td><td class="use">configure_logging</td></tr>
+        <tr><td class="var">LOG_MAX_BYTES</td><td class="num">10485760</td><td class="num same">10485760</td><td class="num same">(unset)</td><td class="use">configure_logging</td></tr>
+        <tr><td class="var">LOG_BACKUP_COUNT</td><td class="num">5</td><td class="num same">5</td><td class="num same">(unset)</td><td class="use">configure_logging</td></tr>
+        <tr><td class="var">EVENT_RETENTION_DAYS</td><td class="num">30</td><td class="num same">30</td><td class="num same">30</td><td class="use">filestore.sweep_old_runs</td></tr>
+        <tr><td class="var">UNPAYWALL_EMAIL</td><td class="num">""</td><td class="num same">""</td><td class="num diff">dineshdavagandhi@gmail.com</td><td class="use">unpaywall step</td></tr>
+        <tr><td class="var">AGENT_MAX_JOB_STEPS</td><td class="num">&mdash;</td><td class="num">&mdash;</td><td class="num diff">100</td><td class="use"><span class="num dead">unused</span></td></tr>
+        <tr><td class="var">AGENT_MIN_CONFIDENCE</td><td class="num">&mdash;</td><td class="num">&mdash;</td><td class="num diff">0.0</td><td class="use"><span class="num dead">unused</span></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="foot">
+    <div class="card">
+      <h5>Dead settings</h5>
+      <p><code>EXTRACTION_TEXT_LIMIT</code> and <code>THINKING_MAX_TOKENS_BONUS</code> are declared in <code>Settings</code> but never referenced anywhere in <code>mcp_extraction/</code>. <code>AGENT_MAX_JOB_STEPS</code> and <code>AGENT_MIN_CONFIDENCE</code> exist only in <code>.env</code> &mdash; no code reads them, and <code>job_step_count</code> is tracked but never capped.</p>
+    </div>
+    <div class="card">
+      <h5>LLM call budget</h5>
+      <p>Per paper: 1 optional <code>glossary</code> call, 1 <code>decide</code> per step, 1 <code>extract</code> per chunk, plus <code>critique</code>, <code>repair</code>, <code>review_repair</code> (up to 2 passes &times; 2 LLM calls each), and 1 optional <code>glossary_resolve</code> after each extract. With <code>AGENT_MAX_STEPS_PER_PAPER = 20</code> the hard ceiling is 20 decisions; the graph's <code>recursion_limit</code> of <code>2N + 10</code> is the backstop.</p>
+    </div>
+    <div class="card">
+      <h5>Failure semantics</h5>
+      <p>Nothing is silently dropped. Failed fetches become <code>FAILED</code> paper rows, quarantined records stay in the run result with a <code>_quarantine_reason</code>, and a run with mixed outcomes reports <code>PARTIAL</code> rather than failing outright.</p>
+    </div>
+    <div class="card">
+      <h5>Design principle</h5>
+      <p>The LLM decides, the code constrains. Every loop is bounded, every mutation is re-checked deterministically, record ids are re-stamped so the model can reference them safely, and evidence is preferred over assertion.</p>
+    </div>
+  </div>
+
+  <footer class="page">
+    <span>Windshear &mdash; pipeline flowchart &amp; step reference</span>
+    <span>Generated from <code>mcp_extraction/</code> + <code>mcp_seq_alignment/</code> &middot; self-contained, no external assets</span>
+  </footer>
+
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var SVG_NS = "http://www.w3.org/2000/svg";
+  var STUB = 14;
+  var RADIUS = 9;
+
+  var LANE_COLORS = { "1": "#f59e0b", "2": "#8b5cf6", "3": "#3b82f6", "4": "#10b981" };
+
+  // from / to node ids. fs/ts = forced sides. bend = 0..1 mid-run position.
+  // via = "R" | "L" (lane padding channel) or "B" (bottom margin channel).
+  var EDGES = [
+    // ---- lane 1 ----
+    { f: "n-start",     t: "n-domain" },
+    { f: "n-domain",    t: "n-idq" },
+    { f: "n-idq",       t: "n-idlookup", bend: 0.45, label: "yes" },
+    { f: "n-idq",       t: "n-reform",   bend: 0.62, label: "no" },
+    { f: "n-idlookup",  t: "n-pubmed" },
+    { f: "n-reform",    t: "n-pubmed" },
+    { f: "n-pubmed",    t: "n-rank" },
+    { f: "n-rank",      t: "n-fetch" },
+    { f: "n-fetch",     t: "n-fetched" },
+    { f: "n-fetched",   t: "n-fetchfail", fs: "right", ts: "left", label: "no", tone: "bad" },
+    { f: "n-fetched",   t: "n-trim",      label: "yes" },
+    { f: "n-pdf",       t: "n-pdfval" },
+    { f: "n-trim",      t: "n-agent", fs: "right", ts: "left", bend: 0.30 },
+    { f: "n-pdfval",    t: "n-agent", fs: "right", ts: "left", bend: 0.80 },
+
+    // ---- lane 2 ----
+    { f: "n-agent",     t: "n-hastext" },
+    { f: "n-hastext",   t: "n-notext",   fs: "right", ts: "left", label: "no", tone: "bad" },
+    { f: "n-hastext",   t: "n-glossary", label: "yes" },
+    { f: "n-glossary",  t: "n-decide" },
+    { f: "n-decide",    t: "n-route" },
+    { f: "n-route",     t: "n-tools",    bend: 0.45, label: "tool" },
+    { f: "n-route",     t: "n-finalize", bend: 0.62, label: "finish" },
+    { f: "n-tools",     t: "n-decide",   fs: "left", ts: "left", dashed: true, label: "loop" },
+    { f: "n-finalize",  t: "n-auto" },
+    { f: "n-auto",      t: "n-quote" },
+    { f: "n-quote",     t: "n-quar" },
+    { f: "n-quar",      t: "n-quarantined", fs: "right", ts: "left", label: "yes", tone: "bad" },
+    { f: "n-quar",      t: "n-accepted",    label: "no", tone: "good" },
+    { f: "n-accepted",     t: "n-persist", fs: "right", ts: "left", bend: 0.70 },
+    { f: "n-quarantined",  t: "n-persist", fs: "right", ts: "left", bend: 0.30 },
+
+    // ---- lane 3 ----
+    { f: "n-persist",   t: "n-dataset" },
+    { f: "n-dataset",   t: "n-alignq" },
+    { f: "n-alignq",    t: "n-template", label: "yes" },
+    { f: "n-alignq",    t: "n-db", fs: "right", ts: "right", via: "R", label: "no" },
+    { f: "n-template",  t: "n-records" },
+    { f: "n-records",   t: "n-mapper" },
+    { f: "n-mapper",    t: "n-merge" },
+    { f: "n-merge",     t: "n-artifacts" },
+    { f: "n-artifacts", t: "n-db" },
+    { f: "n-db",        t: "n-status", fs: "right", ts: "left", bend: 0.50 },
+
+    // ---- lane 4 ----
+    { f: "n-status",    t: "n-completed", bend: 0.45, label: "ok" },
+    { f: "n-status",    t: "n-partial",   bend: 0.62, label: "some" },
+    { f: "n-status",    t: "n-failed",    fs: "left",  ts: "left",  label: "all", tone: "bad" },
+    { f: "n-status",    t: "n-cancelled", fs: "right", ts: "right", label: "cancel" },
+    { f: "n-completed", t: "n-result", fs: "left", ts: "left", via: "L" },
+    { f: "n-partial",   t: "n-result", fs: "right", ts: "right", via: "R" },
+    { f: "n-failed",    t: "n-result" },
+    { f: "n-cancelled", t: "n-result" },
+    { f: "n-result",    t: "n-end" }
+  ];
+
+  var base = { left: 0, top: 0, width: 0, height: 0 };
+
+  function rectOf(el) {
+    var r = el.getBoundingClientRect();
+    return { x: r.left - base.left, y: r.top - base.top, w: r.width, h: r.height };
+  }
+
+  function anchor(r, side) {
+    if (side === "top")    return { x: r.x + r.w / 2, y: r.y };
+    if (side === "bottom") return { x: r.x + r.w / 2, y: r.y + r.h };
+    if (side === "left")   return { x: r.x,           y: r.y + r.h / 2 };
+    return                        { x: r.x + r.w,     y: r.y + r.h / 2 };
+  }
+
+  function shift(p, side, d) {
+    if (side === "top")    return { x: p.x,     y: p.y - d };
+    if (side === "bottom") return { x: p.x,     y: p.y + d };
+    if (side === "left")   return { x: p.x - d, y: p.y };
+    return                        { x: p.x + d, y: p.y };
+  }
+
+  function dedupe(pts) {
+    var out = [];
+    for (var i = 0; i < pts.length; i++) {
+      var p = pts[i];
+      if (!out.length) { out.push(p); continue; }
+      var q = out[out.length - 1];
+      if (Math.abs(p.x - q.x) > 0.5 || Math.abs(p.y - q.y) > 0.5) out.push(p);
+    }
+    return out;
+  }
+
+  function buildRoute(a, aSide, b, bSide, opt) {
+    var p0 = anchor(a, aSide);
+    var p3 = anchor(b, bSide);
+
+    // collinear straight shots (row-internal edges)
+    if ((aSide === "right" && bSide === "left") || (aSide === "left" && bSide === "right")) {
+      if (Math.abs(p0.y - p3.y) < 1.5) return [p0, p3];
+    }
+    if ((aSide === "bottom" && bSide === "top") || (aSide === "top" && bSide === "bottom")) {
+      if (Math.abs(p0.x - p3.x) < 1.5) return [p0, p3];
+    }
+
+    var p1 = shift(p0, aSide, STUB);
+    var p2 = shift(p3, bSide, STUB);
+    var pts;
+
+    if (opt.via === "R" || opt.via === "L") {
+      var cx = opt.via === "R" ? opt.lane.x + opt.lane.w - 9 : opt.lane.x + 9;
+      pts = [p0, p1, { x: cx, y: p1.y }, { x: cx, y: p3.y }, p3];
+    } else if (opt.via === "B") {
+      var cy = opt.bottom;
+      pts = [p0, p1, { x: p1.x, y: cy }, { x: p3.x, y: cy }, p3];
+    } else {
+      var aH = aSide === "left" || aSide === "right";
+      var bH = bSide === "left" || bSide === "right";
+      var bend = typeof opt.bend === "number" ? opt.bend : 0.5;
+      if (aH && bH) {
+        var x = p1.x + (p2.x - p1.x) * bend;
+        pts = [p0, p1, { x: x, y: p1.y }, { x: x, y: p2.y }, p2, p3];
+      } else if (!aH && !bH) {
+        var y = p1.y + (p2.y - p1.y) * bend;
+        pts = [p0, p1, { x: p1.x, y: y }, { x: p2.x, y: y }, p2, p3];
+      } else if (aH) {
+        pts = [p0, p1, { x: p2.x, y: p1.y }, p2, p3];
+      } else {
+        pts = [p0, p1, { x: p1.x, y: p2.y }, p2, p3];
+      }
+    }
+    return dedupe(pts);
+  }
+
+  function roundedPath(pts, r) {
+    if (pts.length < 2) return "";
+    var d = "M " + pts[0].x.toFixed(2) + " " + pts[0].y.toFixed(2);
+    for (var i = 1; i < pts.length - 1; i++) {
+      var p = pts[i], prev = pts[i - 1], next = pts[i + 1];
+      var d1 = Math.hypot(p.x - prev.x, p.y - prev.y);
+      var d2 = Math.hypot(next.x - p.x, next.y - p.y);
+      if (d1 < 0.01 || d2 < 0.01) continue;
+      var rr = Math.min(r, d1 / 2, d2 / 2);
+      var ax = p.x + (prev.x - p.x) / d1 * rr;
+      var ay = p.y + (prev.y - p.y) / d1 * rr;
+      var bx = p.x + (next.x - p.x) / d2 * rr;
+      var by = p.y + (next.y - p.y) / d2 * rr;
+      d += " L " + ax.toFixed(2) + " " + ay.toFixed(2) +
+           " Q " + p.x.toFixed(2) + " " + p.y.toFixed(2) +
+           " " + bx.toFixed(2) + " " + by.toFixed(2);
+    }
+    var last = pts[pts.length - 1];
+    d += " L " + last.x.toFixed(2) + " " + last.y.toFixed(2);
+    return d;
+  }
+
+  function pointAt(pts, t) {
+    var segs = [], total = 0, i;
+    for (i = 1; i < pts.length; i++) {
+      var d = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+      segs.push(d); total += d;
+    }
+    if (total === 0) return pts[0];
+    var target = total * t;
+    for (i = 0; i < segs.length; i++) {
+      if (target <= segs[i] || i === segs.length - 1) {
+        var f = segs[i] === 0 ? 0 : Math.min(1, target / segs[i]);
+        return {
+          x: pts[i].x + (pts[i + 1].x - pts[i].x) * f,
+          y: pts[i].y + (pts[i + 1].y - pts[i].y) * f
+        };
+      }
+      target -= segs[i];
+    }
+    return pts[pts.length - 1];
+  }
+
+  // Node boxes in diagram space, refreshed on every render. Used to keep edge
+  // labels from landing on top of a node.
+  var NODE_BOXES = [];
+
+  function collectBoxes(diagram) {
+    NODE_BOXES = [];
+    var list = diagram.querySelectorAll(".node");
+    for (var i = 0; i < list.length; i++) {
+      var r = rectOf(list[i]);
+      NODE_BOXES.push({ x: r.x - 2, y: r.y - 2, w: r.w + 4, h: r.h + 4 });
+    }
+  }
+
+  function boxFree(box) {
+    for (var i = 0; i < NODE_BOXES.length; i++) {
+      var n = NODE_BOXES[i];
+      if (box.x < n.x + n.w && box.x + box.w > n.x &&
+          box.y < n.y + n.h && box.y + box.h > n.y) return false;
+    }
+    return true;
+  }
+
+  function labelSpot(pts, text) {
+    var w = text.length * 5.6 + 4;
+    var h = 13;
+    // Offsets are tried in order: above the line, below it, then to the sides.
+    var offsets = [
+      { dx: 0, dy: -5 - h },
+      { dx: 0, dy: 6 },
+      { dx: w / 2 + 5, dy: -h / 2 },
+      { dx: -w / 2 - 5, dy: -h / 2 }
+    ];
+    var tries = [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82, 0.1, 0.9];
+    for (var o = 0; o < offsets.length; o++) {
+      for (var i = 0; i < tries.length; i++) {
+        var p = pointAt(pts, tries[i]);
+        var box = { x: p.x + offsets[o].dx - w / 2, y: p.y + offsets[o].dy, w: w, h: h };
+        if (boxFree(box)) return { x: p.x + offsets[o].dx, y: p.y + offsets[o].dy + h - 3 };
+      }
+    }
+    var fallback = pointAt(pts, 0.5);
+    return { x: fallback.x, y: fallback.y - 5 };
+  }
+
+  function laneOf(el) {
+    return el.closest ? el.closest(".lane") : null;
+  }
+
+  function laneColor(el) {
+    var lane = laneOf(el);
+    if (!lane) return "#9ca3af";
+    return LANE_COLORS[lane.getAttribute("data-lane")] || "#9ca3af";
+  }
+
+  function buildDefs() {
+    var defs = document.createElementNS(SVG_NS, "defs");
+    var colors = { "1": "#f59e0b", "2": "#8b5cf6", "3": "#3b82f6", "4": "#10b981", x: "#9ca3af" };
+    Object.keys(colors).forEach(function (k) {
+      var m = document.createElementNS(SVG_NS, "marker");
+      m.setAttribute("id", "arw-" + k);
+      m.setAttribute("viewBox", "0 0 10 10");
+      m.setAttribute("refX", "9");
+      m.setAttribute("refY", "5");
+      m.setAttribute("markerWidth", "7");
+      m.setAttribute("markerHeight", "7");
+      m.setAttribute("orient", "auto");
+      var p = document.createElementNS(SVG_NS, "path");
+      p.setAttribute("d", "M 0 0 L 10 5 L 0 10 z");
+      p.setAttribute("fill", colors[k]);
+      m.appendChild(p);
+      defs.appendChild(m);
+    });
+    return defs;
+  }
+
+  function render() {
+    var svg = document.getElementById("wires");
+    var diagram = document.getElementById("diagram");
+    if (!svg || !diagram) return;
+
+    var box = diagram.getBoundingClientRect();
+    base = { left: box.left, top: box.top, width: box.width, height: box.height };
+
+    svg.setAttribute("width", box.width);
+    svg.setAttribute("height", box.height);
+    svg.style.width = box.width + "px";
+    svg.style.height = box.height + "px";
+
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    svg.appendChild(buildDefs());
+    collectBoxes(diagram);
+
+    EDGES.forEach(function (e) {
+      var aEl = document.getElementById(e.f);
+      var bEl = document.getElementById(e.t);
+      if (!aEl || !bEl) return;
+
+      var sameLane = laneOf(aEl) === laneOf(bEl);
+      var aSide = e.fs || (sameLane ? "bottom" : "right");
+      var bSide = e.ts || (sameLane ? "top" : "left");
+
+      var a = rectOf(aEl), b = rectOf(bEl);
+      var laneEl = laneOf(aEl);
+      var laneRect = laneEl ? rectOf(laneEl) : { x: 0, y: 0, w: 0, h: 0 };
+
+      var pts = buildRoute(a, aSide, b, bSide, {
+        bend: e.bend,
+        via: e.via,
+        lane: laneRect,
+        bottom: base.height - 10
+      });
+      if (pts.length < 2) return;
+
+      var color = e.dashed ? "#9ca3af" : laneColor(aEl);
+      var markerKey = e.dashed ? "x" : (laneOf(aEl) ? laneOf(aEl).getAttribute("data-lane") : "x");
+
+      var path = document.createElementNS(SVG_NS, "path");
+      path.setAttribute("d", roundedPath(pts, RADIUS));
+      path.setAttribute("fill", "none");
+      path.setAttribute("stroke", color);
+      path.setAttribute("stroke-width", e.dashed ? "1.4" : "1.7");
+      path.setAttribute("stroke-linecap", "round");
+      path.setAttribute("stroke-linejoin", "round");
+      if (e.dashed) path.setAttribute("stroke-dasharray", "5 4");
+      path.setAttribute("marker-end", "url(#arw-" + markerKey + ")");
+      svg.appendChild(path);
+
+      if (e.label) {
+        var mid = labelSpot(pts, e.label);
+        var t = document.createElementNS(SVG_NS, "text");
+        t.setAttribute("x", mid.x.toFixed(2));
+        t.setAttribute("y", mid.y.toFixed(2));
+        t.setAttribute("text-anchor", "middle");
+        t.setAttribute("font-size", "9.5");
+        t.setAttribute("font-weight", "700");
+        t.setAttribute("font-family", "Segoe UI, Inter, sans-serif");
+        t.setAttribute("fill", e.tone === "bad" ? "#b91c1c" : (e.tone === "good" ? "#047857" : "#6b7280"));
+        t.setAttribute("stroke", "#ffffff");
+        t.setAttribute("stroke-width", "3");
+        t.setAttribute("stroke-linejoin", "round");
+        t.setAttribute("paint-order", "stroke");
+        t.textContent = e.label;
+        svg.appendChild(t);
+      }
+    });
+  }
+
+  var pending = false;
+  function schedule() {
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(function () {
+      pending = false;
+      render();
+    });
+  }
+
+  window.addEventListener("load", schedule);
+  window.addEventListener("resize", schedule);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(schedule);
+
+  if (window.ResizeObserver) {
+    var ro = new ResizeObserver(schedule);
+    var d = document.getElementById("diagram");
+    if (d) ro.observe(d);
+  }
+
+  schedule();
+})();
+</script>
+</body>
+</html>

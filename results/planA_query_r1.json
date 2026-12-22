@@ -1,0 +1,626 @@
+{
+  "run_id": "2f2a5b5e88fa",
+  "status": "completed",
+  "input_type": "query",
+  "query": "18625765",
+  "reformulated_query": null,
+  "context": {
+    "goal": "GOAL: Extract only amino-acid substitutions that were characterized in this paper (mutations merely cited from other studies are out of scope) in Influenza viruses (all subtypes), with protein, host, phenotypic effect direction (neutral/negative amino acids), associated strains and years, interaction type, and a concise effect summary.\nINTENT: Build a structured dataset of Influenza mutations with phenotypic context (harmless vs harmful amino acid at each position) and strain provenance.\nRECORD: One record per (mutation and strain pair) instance in an Influenza virus, together with the biological context (protein, subtype, host, effect, strains) it was reported in.  When a mutation is reported for multiple strains, emit one record per pair, duplicating the mutation fields.\nSCOPE: Influenza viruses; All subtypes/serotypes; All viral proteins\nEVIDENCE STANDARD: Any evidence types in scope; reviews and computational/structural studies flagged as secondary evidence\nSCENARIOS (apply these rules):\n- Protein named only as a gene segment, non-standard alias, or implied by context (e.g. 'segment 4', 'hemagglutinin') -> accept the record (Map to canonical short form (HA, NA, M1, M2, NS1, NS2, NP, PA, PB1, PB2); do not leave Protein null.)\n- Mutation string required non-trivial normalization (spacing, arrows, table formatting) so it does not appear verbatim in text -> keep but flag as lower confidence (Keep the normalized record but flag it, since exact-text verification cannot confirm it.)\n- Mutation occurs in a protein outside the allowed list (e.g. PB1-F2, uncanonicalized ORF) -> keep but flag as lower confidence (Keep with closest canonical protein if applicable; otherwise flag for review.)\n- Mutation reported but no neutral/negative amino-acid pair or strain metadata given -> accept the record, leaving unstated fields null (Keep the record; leave Neutral_AA, Negative_AA and strain fields null rather than guessing.)\n- Mutation with multiple reported strains, select the most relevant strain in context to its mutation.\n- Paper is a review citing other studies' mutations -> keep but flag as lower confidence (Secondary evidence; flag it.)\n- Paper is about a different virus or has no protein-level data -> reject / do not create a record (Skip; do not fabricate records.)",
+    "fields": [
+      {
+        "name": "mutation",
+        "description": "Amino-acid substitution as [RefAA][Position][MutAA], e.g. E327G. No protein or gene prefix. Must match regex ^[A-Z]\\d+[A-Z]$."
+      },
+      {
+        "name": "protein",
+        "description": "Viral protein carrying the mutation. Must be exactly one of: HA, NA, M1, M2, NS1, NS2, NP, PA, PB1, PB2."
+      },
+      {
+        "name": "Subtype",
+        "description": "Virus subtype or serotype exactly as reported in the article, e.g. H3N2, H9N2, B/Victoria."
+      },
+      {
+        "name": "Host",
+        "description": "Natural host of the virus isolate in which the mutation was observed, selected, or experimentally tested, e.g. Human, Avian, Swine, Equine, Canine. Do not use laboratory cell lines or animal models. Multiple hosts must be separated with '/'."
+      },
+      {
+        "name": "Neutral_AA",
+        "description": "Single-letter amino acid corresponding to a neutral phenotypic effect according to the article. Must match regex ^[A-Z]$."
+      },
+      {
+        "name": "Negative_AA",
+        "description": "Single-letter amino acid corresponding to a negative phenotypic effect according to the article. Must match regex ^[A-Z]$."
+      },
+      {
+        "name": "Effects",
+        "description": "Effects explicitly stated or clearly demonstrated in the article. Must be exactly one of: Antigenic Drift, Virulence, Host Specificity Shift, Mild Drug Resistance, Strong Drug Resistance, Other."
+      },
+      {
+        "name": "Interaction",
+        "description": "Type of interaction involving the mutation studied or described in the article. Must be exactly one of: none, antibody, hostProtein, drug, nucleic_acids, other."
+      },
+      {
+        "name": "Comments",
+        "description": "One or two concise sentences summarizing the effects of the specific mutation."
+      },
+      {
+        "name": "strain_neutral",
+        "description": "Name of the strain carrying the wildtype (neutral) amino acid of the mutation, exactly as written in the article, e.g. A/Puerto Rico/8/1934."
+      },
+      {
+        "name": "strain_mutant",
+        "description": "Name of the strain explicitly stated in the article as carrying the mutant amino acid at the relevant position, exactly as written in the article, e.g. A/duck/Hong Kong/301/1978."
+      },
+      {
+        "name": "strain_neutral_year",
+        "description": "Year in which the reference strain carrying the neutral amino acid was collected. Digits only."
+      },
+      {
+        "name": "strain_mutant_year",
+        "description": "Year in which the mutant strain was collected. Digits only."
+      },
+      {
+        "name": "Evidence",
+        "description": "Verbatim sentence copied exactly from the paper supporting this record. Never paraphrase."
+      }
+    ],
+    "multi_record": true
+  },
+  "dataset_name": "plana_query",
+  "domain": null,
+  "papers": [
+    {
+      "external_id": "pubmed:18625765",
+      "title": "Surveillance for neuraminidase inhibitor resistance among human influenza A and B viruses circulating worldwide from 2004 to 2008.",
+      "authors": [
+        "Sheu TG",
+        "Deyde VM",
+        "Okomo-Adhiambo M",
+        "Garten RJ",
+        "Xu X",
+        "Bright RA",
+        "Butler EN",
+        "Wallis TR",
+        "Klimov AI",
+        "Gubareva LV"
+      ],
+      "year": 2008,
+      "source": "pubmed",
+      "doi": "10.1128/AAC.00555-08",
+      "url": "https://pubmed.ncbi.nlm.nih.gov/18625765/",
+      "status": "accepted",
+      "stop_reason": null,
+      "records": [
+        {
+          "mutation": "H274Y",
+          "protein": "NA",
+          "Subtype": "H1N1",
+          "Host": "Human",
+          "Neutral_AA": "H",
+          "Negative_AA": "Y",
+          "Effects": "Strong Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "H274Y at the NA active site confers oseltamivir resistance (IC50 126-383 nM) while zanamivir susceptibility is retained.",
+          "strain_neutral": "A/Georgia/17/2006",
+          "strain_mutant": "A/Georgia/20/2006",
+          "strain_neutral_year": "2006",
+          "strain_mutant_year": "2006",
+          "Evidence": "A 638-fold increase in the IC 50 for oseltamivir compared to that of the matching virus A/Georgia/17/2006 (accession no. EU100630 ).",
+          "_reviewer_verdict": "accept",
+          "_reviewer_note": "All 10 records correspond to real NA mutations reported in this surveillance study (Tables 3-5 and Results text), with correct proteins, subtypes, hosts, and strain provenance. H274Y (A/Georgia/20/2006, 638-fold vs A/Georgia/17/2006), E119V (A/Texas/12/2007, 57-fold vs A/Washington/1/2007), and the mild H3N2 outliers (D151V, D151A, H274N, V165I, G248R, K249E, D151N, S315G) are all verifiable. Evidence sentences are verbatim. Minor caveats: record 2's comment cites the 164-fold figure (Table 4 footnote) while its quoted Evidence sentence says 150-fold \u2014 both appear in the paper, so this is a presentational inconsistency, not an error; several records (D151A, H274N, V165I, G248R, K249E, S315G) describe mutations whose individual contributions to resistance were not demonstrated (combination mutants), which the comments correctly acknowledge. No hallucinated or duplicated records; nothing important is missing for the stated scope.",
+          "_review_issues": [
+            "2: Comment states 164-fold zanamivir increase (Table 4 footnote f) but the quoted Evidence sentence says 150-fold; both figures exist in the paper. Mutation is actually a mixture D151V/D in the source."
+          ]
+        },
+        {
+          "mutation": "E119V",
+          "protein": "NA",
+          "Subtype": "H3N2",
+          "Host": "Human",
+          "Neutral_AA": "E",
+          "Negative_AA": "V",
+          "Effects": "Strong Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "E119V, a well-known oseltamivir resistance mutation, conferred an approximately 57-fold increase in oseltamivir IC50.",
+          "strain_neutral": "A/Washington/1/2007",
+          "strain_mutant": "A/Texas/12/2007",
+          "strain_neutral_year": "2007",
+          "strain_mutant_year": "2007",
+          "Evidence": "A 57-fold increase in IC 50 to oseltamivir compared to that of the matching virus A/Washington/1/2007 (accession no. EU100650 ).",
+          "_reviewer_verdict": "accept",
+          "_reviewer_note": "All 10 records correspond to real NA mutations reported in this surveillance study (Tables 3-5 and Results text), with correct proteins, subtypes, hosts, and strain provenance. H274Y (A/Georgia/20/2006, 638-fold vs A/Georgia/17/2006), E119V (A/Texas/12/2007, 57-fold vs A/Washington/1/2007), and the mild H3N2 outliers (D151V, D151A, H274N, V165I, G248R, K249E, D151N, S315G) are all verifiable. Evidence sentences are verbatim. Minor caveats: record 2's comment cites the 164-fold figure (Table 4 footnote) while its quoted Evidence sentence says 150-fold \u2014 both appear in the paper, so this is a presentational inconsistency, not an error; several records (D151A, H274N, V165I, G248R, K249E, S315G) describe mutations whose individual contributions to resistance were not demonstrated (combination mutants), which the comments correctly acknowledge. No hallucinated or duplicated records; nothing important is missing for the stated scope.",
+          "_review_issues": [
+            "2: Comment states 164-fold zanamivir increase (Table 4 footnote f) but the quoted Evidence sentence says 150-fold; both figures exist in the paper. Mutation is actually a mixture D151V/D in the source."
+          ]
+        },
+        {
+          "mutation": "D151V",
+          "protein": "NA",
+          "Subtype": "H3N2",
+          "Host": "Human",
+          "Neutral_AA": "D",
+          "Negative_AA": "V",
+          "Effects": "Strong Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "D151V/D mixture at the NA active site associated with a 164-fold increase in zanamivir IC50 and mild oseltamivir elevation.",
+          "strain_neutral": "A/Brazil/80/2007",
+          "strain_mutant": "A/Montana/8/2007",
+          "strain_neutral_year": "2007",
+          "strain_mutant_year": "2007",
+          "Evidence": "A comparison of the IC 50 of A/Montana/8/2007 that had the change D151V/D with that of its sensitive counterpart, A/Brazil/80/2007, revealed a 150-fold increase in IC 50 (Table 4 ).",
+          "_reviewer_verdict": "accept",
+          "_reviewer_note": "All 10 records correspond to real NA mutations reported in this surveillance study (Tables 3-5 and Results text), with correct proteins, subtypes, hosts, and strain provenance. H274Y (A/Georgia/20/2006, 638-fold vs A/Georgia/17/2006), E119V (A/Texas/12/2007, 57-fold vs A/Washington/1/2007), and the mild H3N2 outliers (D151V, D151A, H274N, V165I, G248R, K249E, D151N, S315G) are all verifiable. Evidence sentences are verbatim. Minor caveats: record 2's comment cites the 164-fold figure (Table 4 footnote) while its quoted Evidence sentence says 150-fold \u2014 both appear in the paper, so this is a presentational inconsistency, not an error; several records (D151A, H274N, V165I, G248R, K249E, S315G) describe mutations whose individual contributions to resistance were not demonstrated (combination mutants), which the comments correctly acknowledge. No hallucinated or duplicated records; nothing important is missing for the stated scope.",
+          "_review_issues": [
+            "2: Comment states 164-fold zanamivir increase (Table 4 footnote f) but the quoted Evidence sentence says 150-fold; both figures exist in the paper. Mutation is actually a mixture D151V/D in the source."
+          ]
+        },
+        {
+          "mutation": "D151A",
+          "protein": "NA",
+          "Subtype": "H3N2",
+          "Host": "Human",
+          "Neutral_AA": "D",
+          "Negative_AA": "A",
+          "Effects": "Strong Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Extreme zanamivir outlier carrying D151A, a change not previously described.",
+          "strain_neutral": null,
+          "strain_mutant": "A/Oman/6943/2005",
+          "strain_neutral_year": null,
+          "strain_mutant_year": "2005",
+          "Evidence": "Two other extreme outliers, A/Oman/6943/2005 and A/Canada/270/2007, had the D151A or D151A/D (a mixture of D and A) change in the NA, respectively, which has not previously been described.",
+          "_reviewer_verdict": "accept",
+          "_reviewer_note": "All 10 records correspond to real NA mutations reported in this surveillance study (Tables 3-5 and Results text), with correct proteins, subtypes, hosts, and strain provenance. H274Y (A/Georgia/20/2006, 638-fold vs A/Georgia/17/2006), E119V (A/Texas/12/2007, 57-fold vs A/Washington/1/2007), and the mild H3N2 outliers (D151V, D151A, H274N, V165I, G248R, K249E, D151N, S315G) are all verifiable. Evidence sentences are verbatim. Minor caveats: record 2's comment cites the 164-fold figure (Table 4 footnote) while its quoted Evidence sentence says 150-fold \u2014 both appear in the paper, so this is a presentational inconsistency, not an error; several records (D151A, H274N, V165I, G248R, K249E, S315G) describe mutations whose individual contributions to resistance were not demonstrated (combination mutants), which the comments correctly acknowledge. No hallucinated or duplicated records; nothing important is missing for the stated scope.",
+          "_review_issues": [
+            "2: Comment states 164-fold zanamivir increase (Table 4 footnote f) but the quoted Evidence sentence says 150-fold; both figures exist in the paper. Mutation is actually a mixture D151V/D in the source."
+          ]
+        },
+        {
+          "mutation": "H274N",
+          "protein": "NA",
+          "Subtype": "H3N2",
+          "Host": "Human",
+          "Neutral_AA": "H",
+          "Negative_AA": "N",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Novel H274N mutation in the NA active site associated with mildly elevated zanamivir IC50 (15.12 nM).",
+          "strain_neutral": null,
+          "strain_mutant": "A/Canada/83/2006",
+          "strain_neutral_year": null,
+          "strain_mutant_year": "2006",
+          "Evidence": "The A/Canada/83/2006 virus showed a slightly elevated IC 50 to zanamivir (15.12 nM) and, in addition to the V165I mutation, contained a novel mutation, H274N, in the NA active site.",
+          "_reviewer_verdict": "accept",
+          "_reviewer_note": "All 10 records correspond to real NA mutations reported in this surveillance study (Tables 3-5 and Results text), with correct proteins, subtypes, hosts, and strain provenance. H274Y (A/Georgia/20/2006, 638-fold vs A/Georgia/17/2006), E119V (A/Texas/12/2007, 57-fold vs A/Washington/1/2007), and the mild H3N2 outliers (D151V, D151A, H274N, V165I, G248R, K249E, D151N, S315G) are all verifiable. Evidence sentences are verbatim. Minor caveats: record 2's comment cites the 164-fold figure (Table 4 footnote) while its quoted Evidence sentence says 150-fold \u2014 both appear in the paper, so this is a presentational inconsistency, not an error; several records (D151A, H274N, V165I, G248R, K249E, S315G) describe mutations whose individual contributions to resistance were not demonstrated (combination mutants), which the comments correctly acknowledge. No hallucinated or duplicated records; nothing important is missing for the stated scope.",
+          "_review_issues": [
+            "2: Comment states 164-fold zanamivir increase (Table 4 footnote f) but the quoted Evidence sentence says 150-fold; both figures exist in the paper. Mutation is actually a mixture D151V/D in the source."
+          ]
+        },
+        {
+          "mutation": "V165I",
+          "protein": "NA",
+          "Subtype": "H3N2",
+          "Host": "Human",
+          "Neutral_AA": "V",
+          "Negative_AA": "I",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "V165I detected alongside H274N in a mild zanamivir outlier; individual contribution not demonstrated.",
+          "strain_neutral": null,
+          "strain_mutant": "A/Canada/83/2006",
+          "strain_neutral_year": null,
+          "strain_mutant_year": "2006",
+          "Evidence": "The A/Canada/83/2006 virus showed a slightly elevated IC 50 to zanamivir (15.12 nM) and, in addition to the V165I mutation, contained a novel mutation, H274N, in the NA active site.",
+          "_reviewer_verdict": "accept",
+          "_reviewer_note": "All 10 records correspond to real NA mutations reported in this surveillance study (Tables 3-5 and Results text), with correct proteins, subtypes, hosts, and strain provenance. H274Y (A/Georgia/20/2006, 638-fold vs A/Georgia/17/2006), E119V (A/Texas/12/2007, 57-fold vs A/Washington/1/2007), and the mild H3N2 outliers (D151V, D151A, H274N, V165I, G248R, K249E, D151N, S315G) are all verifiable. Evidence sentences are verbatim. Minor caveats: record 2's comment cites the 164-fold figure (Table 4 footnote) while its quoted Evidence sentence says 150-fold \u2014 both appear in the paper, so this is a presentational inconsistency, not an error; several records (D151A, H274N, V165I, G248R, K249E, S315G) describe mutations whose individual contributions to resistance were not demonstrated (combination mutants), which the comments correctly acknowledge. No hallucinated or duplicated records; nothing important is missing for the stated scope.",
+          "_review_issues": [
+            "2: Comment states 164-fold zanamivir increase (Table 4 footnote f) but the quoted Evidence sentence says 150-fold; both figures exist in the paper. Mutation is actually a mixture D151V/D in the source."
+          ]
+        },
+        {
+          "mutation": "G248R",
+          "protein": "NA",
+          "Subtype": "H3N2",
+          "Host": "Human",
+          "Neutral_AA": "G",
+          "Negative_AA": "R",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "G248R found in combination with K249E in a mild zanamivir/oseltamivir outlier.",
+          "strain_neutral": null,
+          "strain_mutant": "A/Canada/309/2007",
+          "strain_neutral_year": null,
+          "strain_mutant_year": "2007",
+          "Evidence": "The two additional mild zanamivir outliers had the mutation D251G, described previously ( 18 ), and three other mild zanamivir outliers contained K249E in combination with either D151N or G248R (Table 4 ).",
+          "_reviewer_verdict": "accept",
+          "_reviewer_note": "All 10 records correspond to real NA mutations reported in this surveillance study (Tables 3-5 and Results text), with correct proteins, subtypes, hosts, and strain provenance. H274Y (A/Georgia/20/2006, 638-fold vs A/Georgia/17/2006), E119V (A/Texas/12/2007, 57-fold vs A/Washington/1/2007), and the mild H3N2 outliers (D151V, D151A, H274N, V165I, G248R, K249E, D151N, S315G) are all verifiable. Evidence sentences are verbatim. Minor caveats: record 2's comment cites the 164-fold figure (Table 4 footnote) while its quoted Evidence sentence says 150-fold \u2014 both appear in the paper, so this is a presentational inconsistency, not an error; several records (D151A, H274N, V165I, G248R, K249E, S315G) describe mutations whose individual contributions to resistance were not demonstrated (combination mutants), which the comments correctly acknowledge. No hallucinated or duplicated records; nothing important is missing for the stated scope.",
+          "_review_issues": [
+            "2: Comment states 164-fold zanamivir increase (Table 4 footnote f) but the quoted Evidence sentence says 150-fold; both figures exist in the paper. Mutation is actually a mixture D151V/D in the source."
+          ]
+        },
+        {
+          "mutation": "K249E",
+          "protein": "NA",
+          "Subtype": "H3N2",
+          "Host": "Human",
+          "Neutral_AA": "K",
+          "Negative_AA": "E",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "K249E in combination with G248R in a mild outlier to both NA inhibitors.",
+          "strain_neutral": null,
+          "strain_mutant": "A/Canada/309/2007",
+          "strain_neutral_year": null,
+          "strain_mutant_year": "2007",
+          "Evidence": "The two additional mild zanamivir outliers had the mutation D251G, described previously ( 18 ), and three other mild zanamivir outliers contained K249E in combination with either D151N or G248R (Table 4 ).",
+          "_reviewer_verdict": "accept",
+          "_reviewer_note": "All 10 records correspond to real NA mutations reported in this surveillance study (Tables 3-5 and Results text), with correct proteins, subtypes, hosts, and strain provenance. H274Y (A/Georgia/20/2006, 638-fold vs A/Georgia/17/2006), E119V (A/Texas/12/2007, 57-fold vs A/Washington/1/2007), and the mild H3N2 outliers (D151V, D151A, H274N, V165I, G248R, K249E, D151N, S315G) are all verifiable. Evidence sentences are verbatim. Minor caveats: record 2's comment cites the 164-fold figure (Table 4 footnote) while its quoted Evidence sentence says 150-fold \u2014 both appear in the paper, so this is a presentational inconsistency, not an error; several records (D151A, H274N, V165I, G248R, K249E, S315G) describe mutations whose individual contributions to resistance were not demonstrated (combination mutants), which the comments correctly acknowledge. No hallucinated or duplicated records; nothing important is missing for the stated scope.",
+          "_review_issues": [
+            "2: Comment states 164-fold zanamivir increase (Table 4 footnote f) but the quoted Evidence sentence says 150-fold; both figures exist in the paper. Mutation is actually a mixture D151V/D in the source."
+          ]
+        },
+        {
+          "mutation": "D151N",
+          "protein": "NA",
+          "Subtype": "H3N2",
+          "Host": "Human",
+          "Neutral_AA": "D",
+          "Negative_AA": "N",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "D151N as the only mutation in a mild zanamivir outlier.",
+          "strain_neutral": null,
+          "strain_mutant": "A/Singapore/8/2005",
+          "strain_neutral_year": null,
+          "strain_mutant_year": "2005",
+          "Evidence": "Five mild zanamivir outliers demonstrated the D151N change (Table 4 ) reported in a previous surveillance study ( 26 ), two of which had D151N as the only mutation.",
+          "_reviewer_verdict": "accept",
+          "_reviewer_note": "All 10 records correspond to real NA mutations reported in this surveillance study (Tables 3-5 and Results text), with correct proteins, subtypes, hosts, and strain provenance. H274Y (A/Georgia/20/2006, 638-fold vs A/Georgia/17/2006), E119V (A/Texas/12/2007, 57-fold vs A/Washington/1/2007), and the mild H3N2 outliers (D151V, D151A, H274N, V165I, G248R, K249E, D151N, S315G) are all verifiable. Evidence sentences are verbatim. Minor caveats: record 2's comment cites the 164-fold figure (Table 4 footnote) while its quoted Evidence sentence says 150-fold \u2014 both appear in the paper, so this is a presentational inconsistency, not an error; several records (D151A, H274N, V165I, G248R, K249E, S315G) describe mutations whose individual contributions to resistance were not demonstrated (combination mutants), which the comments correctly acknowledge. No hallucinated or duplicated records; nothing important is missing for the stated scope.",
+          "_review_issues": [
+            "2: Comment states 164-fold zanamivir increase (Table 4 footnote f) but the quoted Evidence sentence says 150-fold; both figures exist in the paper. Mutation is actually a mixture D151V/D in the source."
+          ]
+        },
+        {
+          "mutation": "S315G",
+          "protein": "NA",
+          "Subtype": "H3N2",
+          "Host": "Human",
+          "Neutral_AA": "S",
+          "Negative_AA": "G",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "S315G detected with D151N and L338S in a mild zanamivir outlier; individual effect not demonstrated.",
+          "strain_neutral": null,
+          "strain_mutant": "A/Hong Kong/4653/2005",
+          "strain_neutral_year": null,
+          "strain_mutant_year": "2005",
+          "Evidence": "Five mild zanamivir outliers demonstrated the D151N change (Table 4 ) reported in a previous surveillance study ( 26 ), two of which had D151N as the only mutation.",
+          "_reviewer_verdict": "accept",
+          "_reviewer_note": "All 10 records correspond to real NA mutations reported in this surveillance study (Tables 3-5 and Results text), with correct proteins, subtypes, hosts, and strain provenance. H274Y (A/Georgia/20/2006, 638-fold vs A/Georgia/17/2006), E119V (A/Texas/12/2007, 57-fold vs A/Washington/1/2007), and the mild H3N2 outliers (D151V, D151A, H274N, V165I, G248R, K249E, D151N, S315G) are all verifiable. Evidence sentences are verbatim. Minor caveats: record 2's comment cites the 164-fold figure (Table 4 footnote) while its quoted Evidence sentence says 150-fold \u2014 both appear in the paper, so this is a presentational inconsistency, not an error; several records (D151A, H274N, V165I, G248R, K249E, S315G) describe mutations whose individual contributions to resistance were not demonstrated (combination mutants), which the comments correctly acknowledge. No hallucinated or duplicated records; nothing important is missing for the stated scope.",
+          "_review_issues": [
+            "2: Comment states 164-fold zanamivir increase (Table 4 footnote f) but the quoted Evidence sentence says 150-fold; both figures exist in the paper. Mutation is actually a mixture D151V/D in the source."
+          ]
+        },
+        {
+          "mutation": "L338S",
+          "protein": "NA",
+          "Subtype": "H3N2",
+          "Host": "Human",
+          "Neutral_AA": "L",
+          "Negative_AA": "S",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "L338S detected with D151N and S315G in a mild zanamivir outlier; individual effect not demonstrated.",
+          "strain_neutral": null,
+          "strain_mutant": "A/Hong Kong/4653/2005",
+          "strain_neutral_year": null,
+          "strain_mutant_year": "2005",
+          "Evidence": "Five mild zanamivir outliers demonstrated the D151N change (Table 4 ) reported in a previous surveillance study ( 26 ), two of which had D151N as the only mutation.",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "All 10 records correspond to real mutations reported in Tables 3-5 with correct strains, subtypes, and effects; none are hallucinated. However, the set is substantially incomplete: many mutations characterized in this paper are missing, including H274Y (A/H1N1 and B), E119V, D151V, D151A, D151N, D151G (A/Canada/1210/2006), G248R, K249E, V165I, H274N, T325I, the B H274Y (B/Michigan/20/2005), M2 S31N, and the Table 1 reference mutants (R152K, D198N, R292K, E119G/A/D). Additionally, several Evidence fields quote sentences that do not mention the specific mutation in the record (indices 0, 1, 2, 5, 6), relying instead on table data; these should be flagged for human verification. Record 5's evidence sentence contains the paper's own typo 'S247N or S274G' while the table lists S247G.",
+          "_review_issues": [
+            "0: Evidence sentence does not mention L338S; mutation supported only by Table 4.",
+            "1: Evidence sentence does not mention A27S; mutation supported only by Table 4.",
+            "2: Evidence sentence does not mention V313A; mutation supported only by Table 4.",
+            "5: Evidence sentence says 'S247N or S274G' (text typo); D79G supported only by Table 3.",
+            "6: Evidence sentence says 'S247N or S274G' (text typo); S247G supported only by Table 3."
+          ],
+          "error": "reviewer flagged this record for review"
+        },
+        {
+          "mutation": "A27S",
+          "protein": "NA",
+          "Subtype": "H3N2",
+          "Host": "Human",
+          "Neutral_AA": "A",
+          "Negative_AA": "S",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "A27S detected in combination with D151N/D, K249E and V313A in a mild zanamivir outlier; individual effect not demonstrated.",
+          "strain_neutral": null,
+          "strain_mutant": "A/Singapore/2/2005",
+          "strain_neutral_year": null,
+          "strain_mutant_year": "2005",
+          "Evidence": "A mixture of G/D at position 151 was also observed; however, upon retesting, the IC 50 s of these mutants no longer qualified as outliers.",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "All 10 records correspond to real mutations reported in Tables 3-5 with correct strains, subtypes, and effects; none are hallucinated. However, the set is substantially incomplete: many mutations characterized in this paper are missing, including H274Y (A/H1N1 and B), E119V, D151V, D151A, D151N, D151G (A/Canada/1210/2006), G248R, K249E, V165I, H274N, T325I, the B H274Y (B/Michigan/20/2005), M2 S31N, and the Table 1 reference mutants (R152K, D198N, R292K, E119G/A/D). Additionally, several Evidence fields quote sentences that do not mention the specific mutation in the record (indices 0, 1, 2, 5, 6), relying instead on table data; these should be flagged for human verification. Record 5's evidence sentence contains the paper's own typo 'S247N or S274G' while the table lists S247G.",
+          "_review_issues": [
+            "0: Evidence sentence does not mention L338S; mutation supported only by Table 4.",
+            "1: Evidence sentence does not mention A27S; mutation supported only by Table 4.",
+            "2: Evidence sentence does not mention V313A; mutation supported only by Table 4.",
+            "5: Evidence sentence says 'S247N or S274G' (text typo); D79G supported only by Table 3.",
+            "6: Evidence sentence says 'S247N or S274G' (text typo); S247G supported only by Table 3."
+          ],
+          "error": "reviewer flagged this record for review"
+        },
+        {
+          "mutation": "V313A",
+          "protein": "NA",
+          "Subtype": "H3N2",
+          "Host": "Human",
+          "Neutral_AA": "V",
+          "Negative_AA": "A",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "V313A detected with A27S, D151N/D and K249E in a mild zanamivir outlier; individual effect not demonstrated.",
+          "strain_neutral": null,
+          "strain_mutant": "A/Singapore/2/2005",
+          "strain_neutral_year": null,
+          "strain_mutant_year": "2005",
+          "Evidence": "Five mild zanamivir outliers demonstrated the D151N change (Table 4 ) reported in a previous surveillance study ( 26 ), two of which had D151N as the only mutation.",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "All 10 records correspond to real mutations reported in Tables 3-5 with correct strains, subtypes, and effects; none are hallucinated. However, the set is substantially incomplete: many mutations characterized in this paper are missing, including H274Y (A/H1N1 and B), E119V, D151V, D151A, D151N, D151G (A/Canada/1210/2006), G248R, K249E, V165I, H274N, T325I, the B H274Y (B/Michigan/20/2005), M2 S31N, and the Table 1 reference mutants (R152K, D198N, R292K, E119G/A/D). Additionally, several Evidence fields quote sentences that do not mention the specific mutation in the record (indices 0, 1, 2, 5, 6), relying instead on table data; these should be flagged for human verification. Record 5's evidence sentence contains the paper's own typo 'S247N or S274G' while the table lists S247G.",
+          "_review_issues": [
+            "0: Evidence sentence does not mention L338S; mutation supported only by Table 4.",
+            "1: Evidence sentence does not mention A27S; mutation supported only by Table 4.",
+            "2: Evidence sentence does not mention V313A; mutation supported only by Table 4.",
+            "5: Evidence sentence says 'S247N or S274G' (text typo); D79G supported only by Table 3.",
+            "6: Evidence sentence says 'S247N or S274G' (text typo); S247G supported only by Table 3."
+          ],
+          "error": "reviewer flagged this record for review"
+        },
+        {
+          "mutation": "D251G",
+          "protein": "NA",
+          "Subtype": "H3N2",
+          "Host": "Human",
+          "Neutral_AA": "D",
+          "Negative_AA": "G",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "D251G, described previously, detected in a mild zanamivir outlier.",
+          "strain_neutral": null,
+          "strain_mutant": "A/Canada/267/2007",
+          "strain_neutral_year": null,
+          "strain_mutant_year": "2007",
+          "Evidence": "The two additional mild zanamivir outliers had the mutation D251G, described previously ( 18 ), and three other mild zanamivir outliers contained K249E in combination with either D151N or G248R (Table 4 ).",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "All 10 records correspond to real mutations reported in Tables 3-5 with correct strains, subtypes, and effects; none are hallucinated. However, the set is substantially incomplete: many mutations characterized in this paper are missing, including H274Y (A/H1N1 and B), E119V, D151V, D151A, D151N, D151G (A/Canada/1210/2006), G248R, K249E, V165I, H274N, T325I, the B H274Y (B/Michigan/20/2005), M2 S31N, and the Table 1 reference mutants (R152K, D198N, R292K, E119G/A/D). Additionally, several Evidence fields quote sentences that do not mention the specific mutation in the record (indices 0, 1, 2, 5, 6), relying instead on table data; these should be flagged for human verification. Record 5's evidence sentence contains the paper's own typo 'S247N or S274G' while the table lists S247G.",
+          "_review_issues": [
+            "0: Evidence sentence does not mention L338S; mutation supported only by Table 4.",
+            "1: Evidence sentence does not mention A27S; mutation supported only by Table 4.",
+            "2: Evidence sentence does not mention V313A; mutation supported only by Table 4.",
+            "5: Evidence sentence says 'S247N or S274G' (text typo); D79G supported only by Table 3.",
+            "6: Evidence sentence says 'S247N or S274G' (text typo); S247G supported only by Table 3."
+          ],
+          "error": "reviewer flagged this record for review"
+        },
+        {
+          "mutation": "D151G",
+          "protein": "NA",
+          "Subtype": "H3N2",
+          "Host": "Human",
+          "Neutral_AA": "D",
+          "Negative_AA": "G",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Mixed D151G/D population; upon retesting the IC50s no longer qualified as outliers.",
+          "strain_neutral": null,
+          "strain_mutant": "A/Canada/9/2006",
+          "strain_neutral_year": null,
+          "strain_mutant_year": "2006",
+          "Evidence": "A mixture of G/D at position 151 was also observed; however, upon retesting, the IC 50 s of these mutants no longer qualified as outliers.",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "All 10 records correspond to real mutations reported in Tables 3-5 with correct strains, subtypes, and effects; none are hallucinated. However, the set is substantially incomplete: many mutations characterized in this paper are missing, including H274Y (A/H1N1 and B), E119V, D151V, D151A, D151N, D151G (A/Canada/1210/2006), G248R, K249E, V165I, H274N, T325I, the B H274Y (B/Michigan/20/2005), M2 S31N, and the Table 1 reference mutants (R152K, D198N, R292K, E119G/A/D). Additionally, several Evidence fields quote sentences that do not mention the specific mutation in the record (indices 0, 1, 2, 5, 6), relying instead on table data; these should be flagged for human verification. Record 5's evidence sentence contains the paper's own typo 'S247N or S274G' while the table lists S247G.",
+          "_review_issues": [
+            "0: Evidence sentence does not mention L338S; mutation supported only by Table 4.",
+            "1: Evidence sentence does not mention A27S; mutation supported only by Table 4.",
+            "2: Evidence sentence does not mention V313A; mutation supported only by Table 4.",
+            "5: Evidence sentence says 'S247N or S274G' (text typo); D79G supported only by Table 3.",
+            "6: Evidence sentence says 'S247N or S274G' (text typo); S247G supported only by Table 3."
+          ],
+          "error": "reviewer flagged this record for review"
+        },
+        {
+          "mutation": "D79G",
+          "protein": "NA",
+          "Subtype": "H1N1",
+          "Host": "Human",
+          "Neutral_AA": "D",
+          "Negative_AA": "G",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "D79G detected with S247G in a mild oseltamivir outlier; individual effect not demonstrated.",
+          "strain_neutral": null,
+          "strain_mutant": "A/Guangdongluohu/1232/2006",
+          "strain_neutral_year": null,
+          "strain_mutant_year": "2006",
+          "Evidence": "Three of the oseltamivir outliers with IC 50 s ranging from 4.21 nM to 8.76 nM contained the change S247N or S274G, alone or in combination with at least one other amino acid change.",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "All 10 records correspond to real mutations reported in Tables 3-5 with correct strains, subtypes, and effects; none are hallucinated. However, the set is substantially incomplete: many mutations characterized in this paper are missing, including H274Y (A/H1N1 and B), E119V, D151V, D151A, D151N, D151G (A/Canada/1210/2006), G248R, K249E, V165I, H274N, T325I, the B H274Y (B/Michigan/20/2005), M2 S31N, and the Table 1 reference mutants (R152K, D198N, R292K, E119G/A/D). Additionally, several Evidence fields quote sentences that do not mention the specific mutation in the record (indices 0, 1, 2, 5, 6), relying instead on table data; these should be flagged for human verification. Record 5's evidence sentence contains the paper's own typo 'S247N or S274G' while the table lists S247G.",
+          "_review_issues": [
+            "0: Evidence sentence does not mention L338S; mutation supported only by Table 4.",
+            "1: Evidence sentence does not mention A27S; mutation supported only by Table 4.",
+            "2: Evidence sentence does not mention V313A; mutation supported only by Table 4.",
+            "5: Evidence sentence says 'S247N or S274G' (text typo); D79G supported only by Table 3.",
+            "6: Evidence sentence says 'S247N or S274G' (text typo); S247G supported only by Table 3."
+          ],
+          "error": "reviewer flagged this record for review"
+        },
+        {
+          "mutation": "S247G",
+          "protein": "NA",
+          "Subtype": "H1N1",
+          "Host": "Human",
+          "Neutral_AA": "S",
+          "Negative_AA": "G",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "S247G with D79G in a mild oseltamivir outlier (IC50 8.76 nM).",
+          "strain_neutral": null,
+          "strain_mutant": "A/Guangdongluohu/1232/2006",
+          "strain_neutral_year": null,
+          "strain_mutant_year": "2006",
+          "Evidence": "Three of the oseltamivir outliers with IC 50 s ranging from 4.21 nM to 8.76 nM contained the change S247N or S274G, alone or in combination with at least one other amino acid change.",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "All 10 records correspond to real mutations reported in Tables 3-5 with correct strains, subtypes, and effects; none are hallucinated. However, the set is substantially incomplete: many mutations characterized in this paper are missing, including H274Y (A/H1N1 and B), E119V, D151V, D151A, D151N, D151G (A/Canada/1210/2006), G248R, K249E, V165I, H274N, T325I, the B H274Y (B/Michigan/20/2005), M2 S31N, and the Table 1 reference mutants (R152K, D198N, R292K, E119G/A/D). Additionally, several Evidence fields quote sentences that do not mention the specific mutation in the record (indices 0, 1, 2, 5, 6), relying instead on table data; these should be flagged for human verification. Record 5's evidence sentence contains the paper's own typo 'S247N or S274G' while the table lists S247G.",
+          "_review_issues": [
+            "0: Evidence sentence does not mention L338S; mutation supported only by Table 4.",
+            "1: Evidence sentence does not mention A27S; mutation supported only by Table 4.",
+            "2: Evidence sentence does not mention V313A; mutation supported only by Table 4.",
+            "5: Evidence sentence says 'S247N or S274G' (text typo); D79G supported only by Table 3.",
+            "6: Evidence sentence says 'S247N or S274G' (text typo); S247G supported only by Table 3."
+          ],
+          "error": "reviewer flagged this record for review"
+        },
+        {
+          "mutation": "H126N",
+          "protein": "NA",
+          "Subtype": "H1N1",
+          "Host": "Human",
+          "Neutral_AA": "H",
+          "Negative_AA": "N",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Single H126N mutation associated with elevated IC50s to both zanamivir and oseltamivir.",
+          "strain_neutral": null,
+          "strain_mutant": "A/Hubei/Jiangan/1251/2006",
+          "strain_neutral_year": null,
+          "strain_mutant_year": "2006",
+          "Evidence": "Among those five outliers, A/Hubei/Jiangan/1251/2006 had elevated IC 50 s for both zanamivir and oseltamivir and contained a single mutation, H126N, in the NA.",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "All 10 records correspond to real mutations reported in Tables 3-5 with correct strains, subtypes, and effects; none are hallucinated. However, the set is substantially incomplete: many mutations characterized in this paper are missing, including H274Y (A/H1N1 and B), E119V, D151V, D151A, D151N, D151G (A/Canada/1210/2006), G248R, K249E, V165I, H274N, T325I, the B H274Y (B/Michigan/20/2005), M2 S31N, and the Table 1 reference mutants (R152K, D198N, R292K, E119G/A/D). Additionally, several Evidence fields quote sentences that do not mention the specific mutation in the record (indices 0, 1, 2, 5, 6), relying instead on table data; these should be flagged for human verification. Record 5's evidence sentence contains the paper's own typo 'S247N or S274G' while the table lists S247G.",
+          "_review_issues": [
+            "0: Evidence sentence does not mention L338S; mutation supported only by Table 4.",
+            "1: Evidence sentence does not mention A27S; mutation supported only by Table 4.",
+            "2: Evidence sentence does not mention V313A; mutation supported only by Table 4.",
+            "5: Evidence sentence says 'S247N or S274G' (text typo); D79G supported only by Table 3.",
+            "6: Evidence sentence says 'S247N or S274G' (text typo); S247G supported only by Table 3."
+          ],
+          "error": "reviewer flagged this record for review"
+        },
+        {
+          "mutation": "R371K",
+          "protein": "NA",
+          "Subtype": "B",
+          "Host": "Human",
+          "Neutral_AA": "R",
+          "Negative_AA": "K",
+          "Effects": "Strong Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Novel R371K at a conserved arginine-triad residue conferred 407-fold and 29-fold reductions in sensitivity to oseltamivir and zanamivir, respectively.",
+          "strain_neutral": "B/Hong Kong/45/2005",
+          "strain_mutant": "B/Hong Kong/36/2005",
+          "strain_neutral_year": "2005",
+          "strain_mutant_year": "2005",
+          "Evidence": "Compared to a virus lacking this mutation (B/Hong Kong/45/2005), the R371K mutant displayed a 29-fold and a 407-fold reduction in sensitivity to zanamivir and oseltamivir, respectively.",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "All 10 records correspond to real mutations reported in Tables 3-5 with correct strains, subtypes, and effects; none are hallucinated. However, the set is substantially incomplete: many mutations characterized in this paper are missing, including H274Y (A/H1N1 and B), E119V, D151V, D151A, D151N, D151G (A/Canada/1210/2006), G248R, K249E, V165I, H274N, T325I, the B H274Y (B/Michigan/20/2005), M2 S31N, and the Table 1 reference mutants (R152K, D198N, R292K, E119G/A/D). Additionally, several Evidence fields quote sentences that do not mention the specific mutation in the record (indices 0, 1, 2, 5, 6), relying instead on table data; these should be flagged for human verification. Record 5's evidence sentence contains the paper's own typo 'S247N or S274G' while the table lists S247G.",
+          "_review_issues": [
+            "0: Evidence sentence does not mention L338S; mutation supported only by Table 4.",
+            "1: Evidence sentence does not mention A27S; mutation supported only by Table 4.",
+            "2: Evidence sentence does not mention V313A; mutation supported only by Table 4.",
+            "5: Evidence sentence says 'S247N or S274G' (text typo); D79G supported only by Table 3.",
+            "6: Evidence sentence says 'S247N or S274G' (text typo); S247G supported only by Table 3."
+          ],
+          "error": "reviewer flagged this record for review"
+        },
+        {
+          "mutation": "I222T",
+          "protein": "NA",
+          "Subtype": "B",
+          "Host": "Human",
+          "Neutral_AA": "I",
+          "Negative_AA": "T",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Previously reported I222T at a conserved NA active-site residue in a mild oseltamivir outlier.",
+          "strain_neutral": null,
+          "strain_mutant": "B/California/5/2005",
+          "strain_neutral_year": null,
+          "strain_mutant_year": "2005",
+          "Evidence": "The mild oseltamivir outlier B/California/5/2005 contained the previously reported change I222T at a conserved position of the NA active site ( 30 ).",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "All 10 records correspond to real mutations reported in Tables 3-5 with correct strains, subtypes, and effects; none are hallucinated. However, the set is substantially incomplete: many mutations characterized in this paper are missing, including H274Y (A/H1N1 and B), E119V, D151V, D151A, D151N, D151G (A/Canada/1210/2006), G248R, K249E, V165I, H274N, T325I, the B H274Y (B/Michigan/20/2005), M2 S31N, and the Table 1 reference mutants (R152K, D198N, R292K, E119G/A/D). Additionally, several Evidence fields quote sentences that do not mention the specific mutation in the record (indices 0, 1, 2, 5, 6), relying instead on table data; these should be flagged for human verification. Record 5's evidence sentence contains the paper's own typo 'S247N or S274G' while the table lists S247G.",
+          "_review_issues": [
+            "0: Evidence sentence does not mention L338S; mutation supported only by Table 4.",
+            "1: Evidence sentence does not mention A27S; mutation supported only by Table 4.",
+            "2: Evidence sentence does not mention V313A; mutation supported only by Table 4.",
+            "5: Evidence sentence says 'S247N or S274G' (text typo); D79G supported only by Table 3.",
+            "6: Evidence sentence says 'S247N or S274G' (text typo); S247G supported only by Table 3."
+          ],
+          "error": "reviewer flagged this record for review"
+        },
+        {
+          "mutation": "T325I",
+          "protein": "NA",
+          "Subtype": "B",
+          "Host": "Human",
+          "Neutral_AA": "T",
+          "Negative_AA": "I",
+          "Effects": "Mild Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Reverse T-to-I change at position 326 (T325I in N2 numbering) in the mildest oseltamivir outlier; significance not demonstrated.",
+          "strain_neutral": null,
+          "strain_mutant": "B/California/4/2005",
+          "strain_neutral_year": null,
+          "strain_mutant_year": "2005",
+          "Evidence": "The B/California/4/2005 virus had the reverse change (T\u2192I) at position 326 and exhibited the lowest IC 50 among mild outliers for oseltamivir (Table 5 ).",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "Both records correspond to real instances in the text (Table 5 and Table 1) and are not hallucinated. However: (1) Record 0's mutation is written T325I but the paper reports the change at 'position 326' (T\u2192I) in N2 numbering \u2014 a nontrivial normalization that should be flagged; also the paper explicitly states the significance 'has not been demonstrated,' so 'Mild Drug Resistance' as the effect is an interpretation rather than a demonstrated phenotype (mild outlier status only). (2) Record 1's Evidence field is a table fragment ('B/Memphis/20/96 and its R152K mutant') rather than a supporting sentence; the fold-change figures in Comments come from Table 1, which is acceptable but weakly evidenced. (3) The set is substantially incomplete: the paper characterizes many more NA mutations with phenotypic data \u2014 H274Y (A/H1N1 and B/Michigan/20/2005), E119V (A/Texas/12/2007), R371K (B/Hong Kong/36/2005), I222T (B/California/5/2005), D198N (B/Rochester/2/2001), R292K, E119G/A/D (A/turkey/Minnesota/833/80), H274N (A/Canada/83/2006), D151 variants (D151V, D151A, D151N, D151G), D251G, K249E, G248R, H126N, S247G, V165I, S31N (M2) \u2014 none of which are represented. A human should review for missing records and the position-numbering discrepancy in record 0.",
+          "_review_issues": [
+            "0: {'mutation': \"Paper says 'position 326' (T\u2192I); T325I is a normalized/derived form not verbatim in text \u2014 flag lower confidence\", 'Effects': \"Significance explicitly 'not demonstrated'; mild outlier only, effect assignment is interpretive\", 'Comments': 'Mentions position 326 while mutation field says 325 \u2014 internal inconsistency'}",
+            "1: {'Evidence': 'Table fragment, not a full supporting sentence; fold-change data in Comments come from Table 1', 'strain_mutant': \"Mutant strain name 'B/Memphis/20/96 R152K mutant' is a constructed label, not verbatim\", 'strain_mutant_year': 'Null; mutant year not stated (acceptable per rules)'}"
+          ],
+          "error": "reviewer flagged this record for review"
+        },
+        {
+          "mutation": "R152K",
+          "protein": "NA",
+          "Subtype": "B",
+          "Host": "Human",
+          "Neutral_AA": "R",
+          "Negative_AA": "K",
+          "Effects": "Strong Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Zanamivir-selected R152K mutant showed 38-fold and 10-fold increases in IC50 to oseltamivir and zanamivir, respectively.",
+          "strain_neutral": "B/Memphis/20/96",
+          "strain_mutant": "B/Memphis/20/96 R152K mutant",
+          "strain_neutral_year": "1996",
+          "strain_mutant_year": null,
+          "Evidence": "B/Memphis/20/96 and its R152K mutant",
+          "_reviewer_verdict": "flag",
+          "_reviewer_note": "Both records correspond to real instances in the text (Table 5 and Table 1) and are not hallucinated. However: (1) Record 0's mutation is written T325I but the paper reports the change at 'position 326' (T\u2192I) in N2 numbering \u2014 a nontrivial normalization that should be flagged; also the paper explicitly states the significance 'has not been demonstrated,' so 'Mild Drug Resistance' as the effect is an interpretation rather than a demonstrated phenotype (mild outlier status only). (2) Record 1's Evidence field is a table fragment ('B/Memphis/20/96 and its R152K mutant') rather than a supporting sentence; the fold-change figures in Comments come from Table 1, which is acceptable but weakly evidenced. (3) The set is substantially incomplete: the paper characterizes many more NA mutations with phenotypic data \u2014 H274Y (A/H1N1 and B/Michigan/20/2005), E119V (A/Texas/12/2007), R371K (B/Hong Kong/36/2005), I222T (B/California/5/2005), D198N (B/Rochester/2/2001), R292K, E119G/A/D (A/turkey/Minnesota/833/80), H274N (A/Canada/83/2006), D151 variants (D151V, D151A, D151N, D151G), D251G, K249E, G248R, H126N, S247G, V165I, S31N (M2) \u2014 none of which are represented. A human should review for missing records and the position-numbering discrepancy in record 0.",
+          "_review_issues": [
+            "0: {'mutation': \"Paper says 'position 326' (T\u2192I); T325I is a normalized/derived form not verbatim in text \u2014 flag lower confidence\", 'Effects': \"Significance explicitly 'not demonstrated'; mild outlier only, effect assignment is interpretive\", 'Comments': 'Mentions position 326 while mutation field says 325 \u2014 internal inconsistency'}",
+            "1: {'Evidence': 'Table fragment, not a full supporting sentence; fold-change data in Comments come from Table 1', 'strain_mutant': \"Mutant strain name 'B/Memphis/20/96 R152K mutant' is a constructed label, not verbatim\", 'strain_mutant_year': 'Null; mutant year not stated (acceptable per rules)'}"
+          ],
+          "error": "reviewer flagged this record for review"
+        }
+      ],
+      "record_count": 22,
+      "triage_reason": null,
+      "error": null
+    }
+  ],
+  "total_papers": 1,
+  "total_records": 22,
+  "total_failed": 0,
+  "llm_calls": 42,
+  "llm_tokens": 669831,
+  "llm_duration_ms": 690534,
+  "error": null,
+  "created_at": null,
+  "completed_at": "2026-10-22T16:13:36.951040+00:00",
+  "duration_ms": 705068
+}

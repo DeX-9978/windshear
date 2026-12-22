@@ -1,0 +1,100 @@
+name: virology
+triggers: [virus, viral, influenza, dengue, flavivirus, zika, sars-cov, coronavirus, hiv,
+           hemagglutinin, neuraminidase, serotype, antigenic, mutation, substitution, strain, pathogen]
+domain_knowledge: |
+  - Viruses are described by subtype/serotype (e.g. H3N2 influenza, DENV2 dengue) and by segment/gene/protein
+    (e.g. HA, NA, PB2, NS1 for influenza; E, prM, NS1, NS5 for flaviviruses).
+  - Protein-level variation is usually reported as an amino-acid substitution written [Ref][Position][Mut],
+    e.g. E327G = glutamate at position 327 replaced by glycine. Positions refer to the protein as numbered in
+    the paper (numbering schemes differ between strains and serotypes). Combination notations like "K156E/N158D"
+    describe multiple substitutions; each substitution is one record.
+  - Amino acids appear as single uppercase letters (A/C/D/E/F/G/H/I/K/L/M/N/P/Q/R/S/T/V/W/Y) or three-letter
+    codes; normalize to single letters.
+  - Common reported effects: altered virulence, antigenic drift / immune escape (changed recognition by
+    antibodies or sera), host-range change, drug/resistance changes, receptor-binding changes, replication
+    fitness. Effects may be stated qualitatively ("reduced neutralization by mAb 2D1") or quantitatively
+    (fold-change in titer, HAI, IC50).
+  - Antibody-related context: monoclonal antibodies (mAb) and sera target antigenic sites; mutations in or near
+    an antibody's epitope that change binding/neutralization are antigenically relevant even when the paper
+    does not use the word "antigenic".
+  - Evidence types: experimental (reverse genetics, neutralization/HAI/binding assays, animal models),
+    computational/structural, surveillance/sequencing, and reviews (secondary sources citing other studies).
+  - If a paper reports a mutation without stating an effect, keep the record with a null effect rather than
+    guessing. If the paper is about a different pathogen or has no protein-level data, it is irrelevant.
+extraction_rules:
+  - >-
+    Strain naming: "A/Perth/16/2009" is ONE virus isolate (type/geographic origin/strain number/year).
+    Do not split it into separate fields or records; use the full designation as the strain value.
+  - >-
+    Clinical isolates vs engineered mutants: "A/Perth/16/2009" is a naturally occurring isolate; a
+    recombinant virus carrying an introduced mutation (e.g. "rgA/Perth/16/2009 H274Y") is an engineered
+    mutant derived from that parent. The parent isolate is the neutral/reference side; the engineered
+    mutant carrying the substitution is the mutant side.
+  - >-
+    For recombinant virus strains which is used as the wildtype control, make sure to use the original 
+    pandemic strain designation used. Do NOT return recombinant virus names, experimental constructs, or 
+    laboratory-generated mutant names as the reference strain, instead identify the original parental strain 
+    from which it was constructed and return that strain's full name.
+  - >-
+    When a mutation is characterized by comparing a parent virus and a mutant virus, the parent's strain
+    is the strain for the neutral (reference) amino acid and the mutant's strain is the strain for the
+    substituted amino acid. If both sides share one strain background, report that strain for both.
+  - >-
+    Protein names may appear as gene segments ("segment 4"), long names ("hemagglutinin"), or aliases;
+    map them to the canonical short form (HA, NA, M1, M2, NS1, NS2, NP, PA, PB1, PB2) rather than
+    leaving the protein field null.
+  - >-
+    Mutations cited from other studies (e.g. "as previously reported [12]") are secondary evidence;
+    keep them only if the goal asks for cited mutations, and note the provenance when a free-text
+    field exists.
+  - >-
+    Year values attached to a strain designation (e.g. /2009) belong to that strain, not to a separate
+    year field, unless the paper reports the year of isolation separately.
+  - >-
+    Effect direction: in every record also output the key effect_direction, exactly one of
+    negative, positive, neutral or unknown, judged from the sentence that reports the
+    substitution. negative means the article shows the substitution harms the activity
+    under study or favours the pathogen, for example reduced antibody binding or
+    neutralisation (antigenic escape), a lower HI titre, drug resistance, or increased
+    virulence. positive means the article shows it is beneficial, restores activity, or
+    reduces or reverses a negative effect. neutral means the article tested it and found no
+    effect. unknown means the article states no direction. Use unknown rather than guessing.
+  - >-
+    Neutral_AA and Negative_AA are assigned by code from the mutation and the
+    effect_direction label. Do not raise issues about them.
+identity_roles:
+  - role: mutation
+    field_patterns: ['(?i)^mutations?$', '(?i)^substitutions?$']
+  - role: protein
+    field_patterns: ['(?i)^protein$', '(?i)^gene$']
+  - role: subtype
+    field_patterns: ['(?i)^sub_?type$', '(?i)^serotype$']
+  # - role: background_strain
+  #   field_patterns: ['(?i)^strain_?neutral$', '(?i)^(wild_?type|background|parent(al)?|reference)_?strain$']
+  # - role: numbering
+  #   field_patterns: ['(?i)^numbering(_?scheme)?$', '(?i)^aa_?numbering$', '(?i)^position_?numbering$']
+post_processors: [residue_pair_by_direction]
+glossary_roles:
+  - role: strain_neutral
+    field_patterns: ['(?i)^strain_?neutral$', '(?i)^(wild_?type|background|parent(al)?|reference)_?strain$']
+  - role: subtype
+    field_patterns: ['(?i)^sub_?type$', '(?i)^serotype$']
+  - role: numbering
+    field_patterns: ['(?i)^numbering(_?scheme)?$', '(?i)^aa_?numbering$', '(?i)^position_?numbering$']
+field_roles:
+  mutation: ['(?i)^mutations?$', '(?i)^substitutions?$']
+  neutral_residue: ['(?i)^neutral_?aa$', '(?i)^(wt|wild_?type|reference|parent(al)?|neutral)_?(aa|residue)$']
+  negative_residue: ['(?i)^negative_?aa$', '(?i)^(mut|mutant|alternate|alt|variant)_?(aa|residue)$']
+field_specs:
+  - name: mutation
+    pattern: "^[A-Z]\\d+[A-Z]$"
+  - name: protein
+    enum: [HA, NA, M1, M2, NS1, NS2, NP, PA, PB1, PB2]
+  - name: Effects
+    enum: [Antigenic Drift, Virulence, Host Specificity Shift, Mild Drug Resistance, Strong Drug Resistance, Other]
+  - name: Interaction
+    enum: [none, antibody, hostProtein, drug, nucleic_acids, other]
+table_row_patterns:
+  - "^[A-Z]\\d{1,4}[A-Z]?\\b"
+  - "A/[A-Z][a-z]+/\\d+/\\d{4}"
+  - "B/[A-Z][a-z]+/\\d+/\\d{4}"

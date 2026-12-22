@@ -1,0 +1,196 @@
+{
+  "run_id": "c8895cf2087b",
+  "status": "completed",
+  "input_type": "query",
+  "query": "18625765",
+  "reformulated_query": null,
+  "context": {
+    "goal": "GOAL: Extract only amino-acid substitutions that were characterized in this paper (mutations merely cited from other studies are out of scope) in Influenza viruses (all subtypes), with protein, host, phenotypic effect direction (neutral/negative amino acids), associated strains and years, interaction type, and a concise effect summary.\nINTENT: Build a structured dataset of Influenza mutations with phenotypic context (harmless vs harmful amino acid at each position) and strain provenance.\nRECORD: One record per (mutation and strain pair) instance in an Influenza virus, together with the biological context (protein, subtype, host, effect, strains) it was reported in.  When a mutation is reported for multiple strains, emit one record per pair, duplicating the mutation fields.\nSCOPE: Influenza viruses; All subtypes/serotypes; All viral proteins\nEVIDENCE STANDARD: Any evidence types in scope; reviews and computational/structural studies flagged as secondary evidence\nSCENARIOS (apply these rules):\n- Protein named only as a gene segment, non-standard alias, or implied by context (e.g. 'segment 4', 'hemagglutinin') -> accept the record (Map to canonical short form (HA, NA, M1, M2, NS1, NS2, NP, PA, PB1, PB2); do not leave Protein null.)\n- Mutation string required non-trivial normalization (spacing, arrows, table formatting) so it does not appear verbatim in text -> keep but flag as lower confidence (Keep the normalized record but flag it, since exact-text verification cannot confirm it.)\n- Mutation occurs in a protein outside the allowed list (e.g. PB1-F2, uncanonicalized ORF) -> keep but flag as lower confidence (Keep with closest canonical protein if applicable; otherwise flag for review.)\n- Mutation reported but no neutral/negative amino-acid pair or strain metadata given -> accept the record, leaving unstated fields null (Keep the record; leave Neutral_AA, Negative_AA and strain fields null rather than guessing.)\n- Mutation with multiple reported strains, select the most relevant strain in context to its mutation.\n- Paper is a review citing other studies' mutations -> keep but flag as lower confidence (Secondary evidence; flag it.)\n- Paper is about a different virus or has no protein-level data -> reject / do not create a record (Skip; do not fabricate records.)",
+    "fields": [
+      {
+        "name": "mutation",
+        "description": "Amino-acid substitution as [RefAA][Position][MutAA], e.g. E327G. No protein or gene prefix. Must match regex ^[A-Z]\\d+[A-Z]$."
+      },
+      {
+        "name": "protein",
+        "description": "Viral protein carrying the mutation. Must be exactly one of: HA, NA, M1, M2, NS1, NS2, NP, PA, PB1, PB2."
+      },
+      {
+        "name": "Subtype",
+        "description": "Virus subtype or serotype exactly as reported in the article, e.g. H3N2, H9N2, B/Victoria."
+      },
+      {
+        "name": "Host",
+        "description": "Natural host of the virus isolate in which the mutation was observed, selected, or experimentally tested, e.g. Human, Avian, Swine, Equine, Canine. Do not use laboratory cell lines or animal models. Multiple hosts must be separated with '/'."
+      },
+      {
+        "name": "Neutral_AA",
+        "description": "Single-letter amino acid corresponding to a neutral phenotypic effect according to the article. Must match regex ^[A-Z]$."
+      },
+      {
+        "name": "Negative_AA",
+        "description": "Single-letter amino acid corresponding to a negative phenotypic effect according to the article. Must match regex ^[A-Z]$."
+      },
+      {
+        "name": "Effects",
+        "description": "Effects explicitly stated or clearly demonstrated in the article. Must be exactly one of: Antigenic Drift, Virulence, Host Specificity Shift, Mild Drug Resistance, Strong Drug Resistance, Other."
+      },
+      {
+        "name": "Interaction",
+        "description": "Type of interaction involving the mutation studied or described in the article. Must be exactly one of: none, antibody, hostProtein, drug, nucleic_acids, other."
+      },
+      {
+        "name": "Comments",
+        "description": "One or two concise sentences summarizing the effects of the specific mutation."
+      },
+      {
+        "name": "strain_neutral",
+        "description": "Name of the strain carrying the wildtype (neutral) amino acid of the mutation, exactly as written in the article, e.g. A/Puerto Rico/8/1934."
+      },
+      {
+        "name": "strain_mutant",
+        "description": "Name of the strain explicitly stated in the article as carrying the mutant amino acid at the relevant position, exactly as written in the article, e.g. A/duck/Hong Kong/301/1978."
+      },
+      {
+        "name": "strain_neutral_year",
+        "description": "Year in which the reference strain carrying the neutral amino acid was collected. Digits only."
+      },
+      {
+        "name": "strain_mutant_year",
+        "description": "Year in which the mutant strain was collected. Digits only."
+      },
+      {
+        "name": "Evidence",
+        "description": "Verbatim sentence copied exactly from the paper supporting this record. Never paraphrase."
+      }
+    ],
+    "multi_record": true,
+    "identity_fields": [
+      "mutation",
+      "protein",
+      "Subtype",
+      "strain_mutant"
+    ]
+  },
+  "dataset_name": "planb_query",
+  "domain": null,
+  "papers": [
+    {
+      "external_id": "pubmed:18625765",
+      "title": "Surveillance for neuraminidase inhibitor resistance among human influenza A and B viruses circulating worldwide from 2004 to 2008.",
+      "authors": [
+        "Sheu TG",
+        "Deyde VM",
+        "Okomo-Adhiambo M",
+        "Garten RJ",
+        "Xu X",
+        "Bright RA",
+        "Butler EN",
+        "Wallis TR",
+        "Klimov AI",
+        "Gubareva LV"
+      ],
+      "year": 2008,
+      "source": "pubmed",
+      "doi": "10.1128/AAC.00555-08",
+      "url": "https://pubmed.ncbi.nlm.nih.gov/18625765/",
+      "status": "accepted",
+      "stop_reason": null,
+      "records": [
+        {
+          "mutation": "H274Y",
+          "protein": "NA",
+          "Subtype": "H1N1",
+          "Host": "Human",
+          "Neutral_AA": "H",
+          "Negative_AA": "Y",
+          "Effects": "Strong Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Established molecular marker of oseltamivir resistance detected in six A(H1N1) surveillance outliers; frequency rose to 8.6% in the US in 2007-2008.",
+          "strain_neutral": null,
+          "strain_mutant": null,
+          "strain_neutral_year": null,
+          "strain_mutant_year": null,
+          "Evidence": "Molecular markers of oseltamivir resistance were found in six A(H1N1) viruses (H274Y) and one A(H3N2) virus (E119V) collected between 2004 and 2007.",
+          "_chunk_index": 0,
+          "record_id": "r1",
+          "_reviewer_verdict": "accept",
+          "_reviewer_note": "H274Y in six A(H1N1) outliers and 8.6% US frequency in 2007-08 are both stated in the text."
+        },
+        {
+          "mutation": "R152K",
+          "protein": "NA",
+          "Subtype": "B",
+          "Host": "Human",
+          "Neutral_AA": "R",
+          "Negative_AA": "K",
+          "Effects": "Strong Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Zanamivir-selected mutant of B/Memphis/20/96 showing 38-fold increased IC50 to oseltamivir and 10-fold to zanamivir.",
+          "strain_neutral": "B/Memphis/20/96",
+          "strain_mutant": "B/Memphis/20/96 zanamivir-selected mutant",
+          "strain_neutral_year": "1996",
+          "strain_mutant_year": null,
+          "Evidence": "The panel included B/Memphis/20/96 and its R152K mutant;",
+          "_chunk_index": 1,
+          "record_id": "r2",
+          "_reviewer_verdict": "accept",
+          "_reviewer_note": "Table 1 supports B/Memphis/20/96 R152K mutant with 38-fold oseltamivir and 10-fold zanamivir IC50 increases."
+        },
+        {
+          "mutation": "H274Y",
+          "protein": "NA",
+          "Subtype": "A(H1N1)",
+          "Host": "Human",
+          "Neutral_AA": "H",
+          "Negative_AA": "Y",
+          "Effects": "Strong Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "H274Y at the NA active site confers oseltamivir resistance; IC50s ranged from 126.89 to 383.00 nM, while zanamivir sensitivity was retained.",
+          "strain_neutral": "A/Georgia/17/2006",
+          "strain_mutant": "A/Georgia/20/2006",
+          "strain_neutral_year": "2006",
+          "strain_mutant_year": "2006",
+          "Evidence": "A 638-fold increase in the IC 50 for oseltamivir compared to that of the matching virus A/Georgia/17/2006 (accession no. EU100630 ).",
+          "_chunk_index": 2,
+          "record_id": "r3",
+          "_reviewer_verdict": "accept",
+          "_reviewer_note": "Table 3 footnote supports A/Georgia/20/2006 H274Y with 638-fold increase vs A/Georgia/17/2006 and IC50 383.01 nM."
+        },
+        {
+          "mutation": "E119V",
+          "protein": "NA",
+          "Subtype": "H3N2",
+          "Host": "Human",
+          "Neutral_AA": "E",
+          "Negative_AA": "V",
+          "Effects": "Strong Drug Resistance",
+          "Interaction": "drug",
+          "Comments": "Oseltamivir-resistant A(H3N2) virus recovered from a patient after oseltamivir treatment; IC50 more than 10-fold above the subtype mean.",
+          "strain_neutral": "A/Washington/1/2007",
+          "strain_mutant": "A/Texas/12/2007",
+          "strain_neutral_year": "2007",
+          "strain_mutant_year": "2007",
+          "Evidence": "two of the seven oseltamivir-resistant viruses from the 2006 to 2007 influenza season analyzed in the present study were recovered from patients following oseltamivir treatment, namely A/Texas/12/2007 (H3N2), with the E119V mutation",
+          "_chunk_index": 3,
+          "record_id": "r4",
+          "_reviewer_verdict": "accept",
+          "_reviewer_note": "A/Texas/12/2007 E119V recovered post-treatment, with sensitive counterpart A/Washington/1/2007, is text-supported."
+        }
+      ],
+      "record_count": 4,
+      "triage_reason": null,
+      "error": null
+    }
+  ],
+  "total_papers": 1,
+  "total_records": 4,
+  "total_failed": 0,
+  "llm_calls": 13,
+  "llm_tokens": 126794,
+  "llm_duration_ms": 134085,
+  "error": null,
+  "created_at": null,
+  "completed_at": "2026-10-22T16:21:49.071693+00:00",
+  "duration_ms": 142833
+}

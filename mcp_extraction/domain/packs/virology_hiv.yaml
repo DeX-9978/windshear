@@ -1,0 +1,233 @@
+name: virology_hiv
+
+triggers:
+  - HIV
+  - HIV-1
+  - HIV-2
+  - lentivirus
+  - retrovirus
+  - antiretroviral
+  - ART
+  - HAART
+  - gp120
+  - gp41
+  - reverse transcriptase
+  - integrase
+  - protease inhibitor
+  - INSTI
+  - NNRTI
+  - NRTI
+  - CCR5
+  - CXCR4
+  - CD4
+  - viral load
+  - PLWH
+
+domain_knowledge: |
+  TAXONOMY AND SUBTYPES
+  - HIV-1 and HIV-2 are lentiviruses (family Retroviridae). HIV-1 is responsible for the global
+    pandemic; HIV-2 is less pathogenic, less transmissible, and largely confined to West Africa.
+  - HIV-1 is classified into four groups: M (major, >95% of cases), O (outlier), N (non-M/non-O),
+    P (rare). Group M is further divided into subtypes/clades A–K and multiple Circulating
+    Recombinant Forms (CRFs), e.g. CRF01_AE (South/Southeast Asia), CRF02_AG (West Africa),
+    CRF07_BC (China). Pure subtypes vs CRFs differ in genetic composition and can influence
+    resistance mutation frequencies.
+  - Subtype B is dominant in North America, Western Europe, and Australia and is the most
+    studied; most drug resistance mutation databases (IAS-USA, Stanford HIVDB) are calibrated
+    on subtype B. Apply caution when interpreting resistance phenotypes in non-B subtypes.
+
+  GENOME ORGANIZATION (~9.7 kb)
+  - Two LTRs (long terminal repeats) flank the genome.
+  - Three major ORFs: gag, pol, env (always; in order on the genome).
+  - Six regulatory/accessory ORFs: tat, rev, vif, vpr, vpu (HIV-1) / vpx (HIV-2), nef.
+  - gag → structural polyprotein Gag (p55), cleaved by PR to:
+        MA  (matrix, p17): inner virion shell, membrane targeting.
+        CA  (capsid, p24): conical core; diagnostic antigen; p24 antigenaemia marker.
+        SP1 (spacer 1): between CA and NC.
+        NC  (nucleocapsid, p7): RNA packaging, zinc fingers.
+        SP2 (spacer 2).
+        p6: late budding domain; binds ALIX/TSG101.
+  - pol → Pol polyprotein (processed by embedded PR), cleaved to:
+        PR  (protease, p10/11): aspartic protease; drug target — PIs.
+        RT  (reverse transcriptase, p66/p51 heterodimer): RNA-dependent DNA polymerase +
+            DNA-dependent DNA polymerase + RNaseH; drug target — NRTIs and NNRTIs.
+        IN  (integrase, p32): catalytic triad D64/D116/E152 (DDE motif); drug target — INSTIs.
+  - env → gp160 glycoprotein, cleaved to:
+        gp120 (SU, surface unit): CD4 binding; variable loops V1–V5 (V3 coreceptor binding);
+              conserved regions C1–C5; CD4-binding site (CD4bs); co-receptor binding site (CoRbs).
+        gp41  (TM, transmembrane): fusion peptide (FP), heptad repeat 1 (HR1), HR2,
+               transmembrane anchor, cytoplasmic tail (MPER = membrane-proximal external region).
+
+  CORECEPTOR TROPISM
+  - HIV uses CD4 as primary receptor and CCR5 or CXCR4 as coreceptor.
+  - R5-tropic (CCR5-using): transmits sexually; dominant in early infection.
+  - X4-tropic (CXCR4-using): associated with disease progression; can deplete naïve CD4+ T cells.
+  - Dual/mixed (R5X4): can use either.
+  - V3 loop of gp120 is the primary determinant of coreceptor tropism; key positions 11 and 25
+    (11/25 rule): basic residues at 11 (R/K) and 25 (R/K) predict X4 tropism.
+  - Maraviroc (MVC) is a CCR5 antagonist; resistance arises through V3 mutations or coreceptor
+    switch (R5→X4).
+
+  DRUG CLASSES AND MECHANISMS
+  - NRTI (nucleoside/nucleotide reverse transcriptase inhibitors): incorporate into DNA and
+    terminate the chain. Examples: zidovudine (AZT), lamivudine (3TC), emtricitabine (FTC),
+    tenofovir DF (TDF), tenofovir AF (TAF), abacavir (ABC), stavudine (d4T).
+  - NNRTI (non-nucleoside RT inhibitors): bind allosteric RT pocket and lock RT in inactive
+    conformation. Examples: efavirenz (EFV), nevirapine (NVP), rilpivirine (RPV), doravirine (DOR),
+    etravirine (ETR).
+  - PI (protease inhibitors): bind HIV PR active site. Examples: lopinavir (LPV), darunavir (DRV),
+    atazanavir (ATV), ritonavir (RTV, pharmacokinetic booster), cobicistat (COBI, booster).
+  - INSTI (integrase strand transfer inhibitors): bind IN + viral DNA + Mg²⁺ at the active site
+    and block integration. Examples: raltegravir (RAL), elvitegravir (EVG), dolutegravir (DTG),
+    bictegravir (BIC), cabotegravir (CAB). DTG/BIC/CAB are "second-generation" with high
+    genetic barrier to resistance.
+  - Entry inhibitor: enfuvirtide (T-20) — HR1 binding; maraviroc (MVC) — CCR5 antagonist;
+    fostemsavir — gp120 attachment inhibitor; ibalizumab — CD4 post-attachment inhibitor;
+    lenacapavir — capsid inhibitor (CA; targets multiple replication steps).
+
+  DRUG RESISTANCE MUTATIONS (IAS-USA / Stanford HIVDB conventions)
+  RT — NRTI mutations:
+    M184V/I: high-level resistance to 3TC/FTC; reduces fitness; hypersusceptibility to AZT/TDF.
+    K65R:    TDF/TAF resistance; reduced fitness; not selected by TAMs.
+    K70E/R:  TDF/ABC resistance.
+    Thymidine analog mutations (TAMs): M41L, D67N, K70R, L210W, T215Y/F, K219Q/E — cumulative
+      resistance to AZT; also reduce susceptibility to other NRTIs.
+    Q151M complex: multi-NRTI resistance; accompanied by A62V, V75I, F77L, F116Y.
+    K65R + M184V: common combination in tenofovir + 3TC/FTC failures.
+  RT — NNRTI mutations:
+    K103N:   high-level EFV/NVP resistance; no fitness cost; most common transmitted mutation.
+    Y181C:   RPV/ETR resistance; also reduces susceptibility to NVP/EFV.
+    Y188L:   EFV resistance.
+    E138K/A: RPV resistance; common in subtype A.
+    K101P:   high-level RPV resistance.
+    V179D/F: intermediate NNRTI resistance.
+    F227L + V106A: high-level NVP resistance.
+  IN — INSTI mutations:
+    First-generation RAL/EVG resistance pathways:
+      N155H pathway: N155H + H51Y/G163R/etc.
+      Q148H/K/R pathway: Q148H/K/R + G140S/A — higher-level resistance than N155H.
+      Y143C/R pathway: mainly RAL.
+    Second-generation DTG/BIC/CAB resistance:
+      R263K:  primary DTG resistance mutation; significantly reduces IN activity.
+      G118R:  high-level DTG resistance; rare de novo.
+      N155H + E92Q: EVG cross-resistance; reduced DTG susceptibility.
+    Lenacapavir resistance (CA): M66I, Q67H, K70N/R, N74D/S, A77V.
+  PR — PI mutations:
+    Major (active site): D30N (NFV), V82A/F/T/S (LPV/ATV), I84V (broad PI resistance),
+      I50L (ATV), I50V (LPV), L76V (DRV/LPV — can increase ATV susceptibility).
+    L90M: broad low-level PI resistance; often background minor mutation.
+    DRV resistance: L10F, V11I, V32I, L33F, I47V, I50V, I54L/M, T74P, L76V, I84V, L89V.
+    Major mutation ≥2 required for clinical DRV resistance.
+  gp41 — entry:
+    Enfuvirtide resistance (HR1 region): G36D/E/S/V, I37V, V38A/M/E, Q39R, Q40H, N42T,
+      N43D/S, L44M/H.
+    MPER mutations affect broadly neutralizing antibody (bnAb) epitopes (10E8, 2F5, 4E10).
+  gp120 — entry:
+    CD4bs mutations: affect VRC01-class bnAb epitopes.
+    V3 mutations: alter coreceptor tropism and 17b-class Ab sensitivity.
+
+  BROADLY NEUTRALIZING ANTIBODIES (bnAbs)
+  - Class I: VRC01, 3BNC117 (CD4bs); resistance via N276D, N460D (glycan shield).
+  - Class II: PGT121-series (N332 glycan supersite, V3/V4).
+  - Class III: 10-1074, 2G12 (high-mannose patch, outer domain).
+  - Class IV: 35O22, PGT151 (gp120/gp41 interface).
+  - MPER: 10E8, 2F5, 4E10 (gp41 MPER).
+
+  ASSAYS AND EVIDENCE
+  - Recombinant phenotypic assays (Monogram PhenoSense, Antivirogram): measure IC50/IC90.
+  - Genotypic interpretation algorithms: Stanford HIVDB, IAS-USA mutation list, ANRS algorithm.
+  - Entry assays: TZM-bl (Tat-reporter) for neutralization (ID50, IC80).
+  - Replication capacity (RC): fitness assay; reduced RC often accompanies resistance mutations.
+  - In-vivo: humanized mouse models (hu-HSC, BLT), SHIVs in NHPs.
+
+  EFFECT TYPES
+  - Drug resistance: reduced antiviral susceptibility (fold-change IC50/EC50 or genotypic score).
+  - Immune escape / neutralization resistance: reduced ID50 against bnAbs or patient sera.
+  - Replication fitness / capacity: RC assay or competitive replication.
+  - Coreceptor tropism switch: R5 → X4 or dual-tropic.
+  - CD4 binding affinity: changes in gp120-CD4 interaction.
+  - Entry fitness: changes in fusogenicity or gp41-mediated fusion.
+
+extraction_rules:
+  - >-
+    HIV mutation notation: standard is [Protein] [Ref-AA][Position][Mut-AA], e.g. RT M184V,
+    IN R263K, PR D30N. The protein prefix may appear separately in a "protein" column; if so,
+    record mutation as the AA-position-AA triad (M184V) and protein separately (RT).
+  - >-
+    HIV-1 subtype context: note the subtype/clade in the strain or subtype field when stated.
+    For treatment-naïve cohort data, include the subtype; for engineered constructs state the
+    backbone subtype. Subtype affects natural polymorphism baseline — do not confuse background
+    polymorphisms with resistance mutations.
+  - >-
+    Drug class abbreviations: NRTIs, NNRTIs, PIs, INSTIs, entry inhibitors are the five main
+    classes. Map full drug names to their class (e.g. "tenofovir" → NRTI, "dolutegravir" → INSTI).
+    Record both the drug name and class if free-text fields are available.
+  - >-
+    Resistance pathway vs single mutation: some resistance mutations only have clinical
+    significance in combination (e.g. Q148H/K/R + G140S/A). When the paper tests a combination
+    of mutations, create one record per mutation but note the combination context.
+  - >-
+    Phenotypic thresholds: a fold-change IC50 of ≥2.5 (NNRTIs), ≥1.5 (NRTIs), or ≥10 (PIs) is
+    commonly used as the clinical cut-off for low-level resistance. Assign effect_direction
+    negative when the paper shows fold-change above the clinical cut-off or uses the word
+    "resistance". Use positive if the mutation restores susceptibility.
+  - >-
+    Parent vs mutant: for in-vitro experiments, the parental (wild-type) construct is the
+    reference; the engineered or passage-selected mutant is the variant. For patient sequences,
+    the consensus/reference strain for that subtype is implicit.
+  - >-
+    gp120/gp41 position numbering: numbering by default follows the HXB2 reference strain
+    (accession K03455). Mature gp120 numbering begins after the signal peptide cleavage.
+    Note if the paper uses a different reference.
+  - >-
+    Effect direction: in every record output the key effect_direction as exactly one of
+    negative, positive, neutral or unknown. negative = mutation confers resistance or enables
+    immune escape. positive = mutation restores susceptibility or reduces viral fitness.
+    neutral = tested and no significant effect. unknown = not stated.
+  - >-
+    Neutral_AA and Negative_AA are assigned by code from the mutation and effect_direction.
+    Do not raise issues about these fields.
+
+identity_roles:
+  - role: mutation
+    field_patterns: ['(?i)^mutations?$', '(?i)^substitutions?$']
+  - role: protein
+    field_patterns: ['(?i)^protein$', '(?i)^gene$', '(?i)^enzyme$']
+  - role: subtype
+    field_patterns: ['(?i)^sub_?type$', '(?i)^clade$', '(?i)^group$']
+
+post_processors: [residue_pair_by_direction]
+
+glossary_roles:
+  - role: strain_neutral
+    field_patterns:
+      - '(?i)^strain_?neutral$'
+      - '(?i)^(wild_?type|background|parent(al)?|reference)_?strain$'
+  - role: subtype
+    field_patterns: ['(?i)^sub_?type$', '(?i)^clade$']
+  - role: numbering
+    field_patterns:
+      - '(?i)^numbering(_?scheme)?$'
+      - '(?i)^aa_?numbering$'
+      - '(?i)^position_?numbering$'
+
+field_roles:
+  mutation: ['(?i)^mutations?$', '(?i)^substitutions?$']
+  neutral_residue: ['(?i)^neutral_?aa$', '(?i)^(wt|wild_?type|reference|parent(al)?|neutral)_?(aa|residue)$']
+  negative_residue: ['(?i)^negative_?aa$', '(?i)^(mut|mutant|alternate|alt|variant)_?(aa|residue)$']
+
+field_specs:
+  - name: mutation
+    pattern: "^[A-Z]\\d+[A-Z]$"
+  - name: protein
+    enum: [RT, IN, PR, gp120, gp41, gp160, MA, CA, NC, p6, Tat, Rev, Nef, Vif, Vpr, Vpu, Vpx]
+  - name: Effects
+    enum: [Drug Resistance, Immune Escape, Replication Fitness, Coreceptor Switch,
+           CD4 Binding, Entry Fitness, Other]
+  - name: Interaction
+    enum: [none, antibody, drug, CD4, CCR5, CXCR4, hostProtein, nucleic_acids, other]
+
+table_row_patterns:
+  - "^[A-Z]\\d{1,4}[A-Z]?\\b"
+  - "^(RT|IN|PR|gp120|gp41)\\s+[A-Z]\\d"
+  - "CRF\\d{2}_[A-Z]+"
