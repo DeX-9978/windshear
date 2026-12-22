@@ -140,6 +140,53 @@ async def execute_run(state: RunState) -> None:
         if state.cancelled:
             raise _Cancelled()
 
+        # Top-up: if fewer papers than the target yielded records, process more
+        # candidates from the remaining ranked pool one at a time.
+        if state.input_type == "query" and state.ranked_pool_remaining:
+            n_target = state.max_papers or state.settings.search_results_per_round
+            papers_with_records = sum(
+                1 for p in state.result.papers
+                if p.status == PaperStatus.ACCEPTED and p.records
+            )
+            if papers_with_records < n_target:
+                log.info(
+                    "top-up: %d/%d papers have records; %d candidate(s) in pool",
+                    papers_with_records, n_target, len(state.ranked_pool_remaining),
+                )
+                await state.emitter.emit(
+                    "paper", "topup_start",
+                    f"{papers_with_records}/{n_target} papers yielded records; "
+                    f"trying up to {len(state.ranked_pool_remaining)} more candidate(s)",
+                )
+                while papers_with_records < n_target and state.ranked_pool_remaining and not state.cancelled:
+                    candidate = await _fetch_next_from_pool(state, fetch_sem)
+                    if candidate is None:
+                        break
+                    await _run_one_paper(candidate)
+                    new_result = next(
+                        (p for p in reversed(state.result.papers) if p.external_id == candidate.external_id),
+                        None,
+                    )
+                    if new_result and new_result.status == PaperStatus.ACCEPTED and new_result.records:
+                        papers_with_records += 1
+                        log.info(
+                            "top-up: %s added %d records (%d/%d)",
+                            candidate.external_id, len(new_result.records), papers_with_records, n_target,
+                        )
+                if papers_with_records < n_target:
+                    log.info(
+                        "top-up exhausted: %d/%d papers have records",
+                        papers_with_records, n_target,
+                    )
+                    await state.emitter.emit(
+                        "paper", "topup_exhausted",
+                        f"pool exhausted after top-up: {papers_with_records}/{n_target} papers with records",
+                        severity="warn",
+                    )
+
+        if state.cancelled:
+            raise _Cancelled()
+
         await _write_dataset(state)
         await _write_run_tsv(state)
 
@@ -379,6 +426,52 @@ def _terminal_status(
     return RunStatus.COMPLETED, None
 
 
+async def _fetch_next_from_pool(state: RunState, fetch_sem: asyncio.Semaphore) -> Paper | None:
+    """Pop candidates from the ranked pool until one has full text.
+
+    Papers that already have full_text (pre-fetched trimmed candidates) are
+    returned immediately. Fetch failures are recorded as FAILED and the loop
+    continues. Returns None when the pool is exhausted.
+    """
+    from mcp_extraction.fetcher import fetch_full_text
+
+    while state.ranked_pool_remaining:
+        candidate = state.ranked_pool_remaining.pop(0)
+        if candidate.full_text:
+            return candidate
+        async with fetch_sem:
+            result = await fetch_full_text(candidate)
+        if result.text:
+            candidate.full_text = result.text
+            log.info(
+                "top-up fetch ok paper=%s chars=%d via=%s",
+                candidate.external_id, result.char_count, result.content_type,
+            )
+            await state.emitter.emit(
+                "fetch", "success",
+                f"{candidate.external_id}: {result.char_count} chars via {result.content_type}",
+                paper_id=candidate.external_id,
+            )
+            return candidate
+        candidate.ingest_error = result.error or "fetch failed"
+        log.warning(
+            "top-up fetch failed paper=%s error=%s",
+            candidate.external_id, result.error,
+        )
+        await state.emitter.emit(
+            "fetch", "failure",
+            f"{candidate.external_id}: {result.error}",
+            paper_id=candidate.external_id,
+            severity="warn",
+        )
+        failed = candidate.to_result(
+            PaperStatus.FAILED, stop_reason="fetch_failed", error=candidate.ingest_error
+        )
+        state.result.papers.append(failed)
+        await asyncio.to_thread(persistence.write_paper_row, state.run_id, failed)
+    return None
+
+
 async def _prepare_query_papers(state: RunState) -> None:
     settings = state.settings
     n = state.max_papers or settings.search_results_per_round
@@ -544,10 +637,13 @@ async def _prepare_query_papers(state: RunState) -> None:
     # extracted papers even when some fetches fail, without fetching more than
     # necessary.
     with_text: list[Paper] = []
-    without: list[Paper] = []
+    failed_fetch: list[Paper] = []
+    trimmed: list[Paper] = []  # fetched ok but beyond the initial n — reusable for top-up
+    remaining_pool_start = len(selected)
     batch_size = settings.fetch_concurrency
     for batch_start in range(0, len(selected), batch_size):
         if len(with_text) >= n:
+            remaining_pool_start = batch_start
             break
         batch = selected[batch_start : batch_start + batch_size]
         results = await asyncio.gather(*(fetch_one(p) for p in batch))
@@ -556,30 +652,33 @@ async def _prepare_query_papers(state: RunState) -> None:
                 if len(with_text) < n:
                     with_text.append(paper)
                 else:
-                    # We already hit n mid-batch; treat the extra as trimmed.
-                    paper.ingest_error = "trimmed: fetch buffer exceeded target N"
-                    without.append(paper)
+                    # Hit n mid-batch; keep for the top-up pool rather than discarding.
+                    trimmed.append(paper)
             else:
-                without.append(paper)
+                failed_fetch.append(paper)
 
-    if len(with_text) < n and without:
+    # Pre-fetched trimmed papers go first (already have full text); unfetched
+    # remainder follows in rank order. Both are available for the top-up phase.
+    state.ranked_pool_remaining = trimmed + selected[remaining_pool_start:]
+
+    if len(with_text) < n and failed_fetch:
         log.warning(
             "only %d of %d target paper(s) have full text; %d fetch(es) failed",
             len(with_text),
             n,
-            len(without),
+            len(failed_fetch),
         )
         await state.emitter.emit(
             "fetch",
             "shortfall",
             f"{len(with_text)} of {n} target paper(s) fetched; "
-            f"{len(without)} failed and ranked buffer exhausted",
+            f"{len(failed_fetch)} failed",
             severity="warn",
         )
 
     # Failed fetches must leave a durable per-paper record; otherwise the only
     # trace is a warn event and the run looks clean.
-    for paper in without:
+    for paper in failed_fetch:
         result = paper.to_result(
             PaperStatus.FAILED,
             stop_reason="fetch_failed",
@@ -590,9 +689,9 @@ async def _prepare_query_papers(state: RunState) -> None:
 
     if not with_text:
         raise AllFetchesFailed(
-            f"all {len(without)} selected paper(s) failed to fetch full text: "
+            f"all {len(failed_fetch)} selected paper(s) failed to fetch full text: "
             + ", ".join(
-                f"{p.external_id} ({p.ingest_error})" for p in without[:5]
+                f"{p.external_id} ({p.ingest_error})" for p in failed_fetch[:5]
             )
         )
 

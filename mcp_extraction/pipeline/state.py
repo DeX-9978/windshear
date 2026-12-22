@@ -36,6 +36,7 @@ class RunState:
         self.dataset_name = dataset_name
         self.log_prompts = log_prompts
         self.papers = papers
+        self.ranked_pool_remaining: list[Paper] = []  # untried ranked candidates for top-up
         self.job_step_count = 0
         self.max_papers: int | None = None  # per-run override for search_results_per_round
         self.domain: str | None = None
