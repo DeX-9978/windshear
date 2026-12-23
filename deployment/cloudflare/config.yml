@@ -1,0 +1,40 @@
+# Cloudflare Tunnel configuration for Windshear MCP servers.
+#
+# Replace <TUNNEL_ID> with the UUID from `cloudflared tunnel create windshear`.
+# Replace <YOUR_DOMAIN> with your actual domain (e.g. example.com).
+# Replace <CREDENTIALS_PATH> with the full path to the JSON credentials file
+# that cloudflared wrote when you created the tunnel (shown in its output).
+#
+# After editing, test locally with:
+#   cloudflared tunnel --config deployment\cloudflare\config.yml run
+#
+# Install as a Windows service with:
+#   cloudflared service install --config deployment\cloudflare\config.yml
+
+tunnel: <TUNNEL_ID>
+credentials-file: <CREDENTIALS_PATH>
+
+# Route traffic.  The last ingress rule is a catch-all that rejects any
+# request for an unexpected hostname — it must always be present and must
+# always be last.  It prevents Cloudflare from accidentally forwarding
+# to other local services when the hostname does not match.
+ingress:
+  - hostname: extraction.<YOUR_DOMAIN>
+    service: http://127.0.0.1:8100
+    originRequest:
+      # Keep connections alive to avoid cold-start latency on long polls.
+      keepAliveConnections: 10
+      keepAliveTimeout: 90s
+      # Match the MCP server's own request timeout.
+      connectTimeout: 30s
+
+  - hostname: alignment.<YOUR_DOMAIN>
+    service: http://127.0.0.1:8101
+    originRequest:
+      keepAliveConnections: 10
+      keepAliveTimeout: 90s
+      connectTimeout: 30s
+
+  # Catch-all: reject all other hostnames.
+  # This prevents the tunnel from forwarding to unintended local services.
+  - service: http_status:404

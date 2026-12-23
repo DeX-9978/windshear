@@ -1,0 +1,53 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "windshear-extraction",
+  "title": "Windshear Literature Extraction",
+  "description": "Agentic biomedical literature extraction pipeline. Searches PubMed and processes full-text PDFs to extract structured mutation, drug-resistance, and clinical records. Requires a valid OAuth 2.1 access token.",
+  "version": "1.0.0",
+  "license": "MIT",
+  "homepage": "https://github.com/YOUR_ORG/windshear",
+  "remotes": [
+    {
+      "transportType": "streamable-http",
+      "url": "https://extraction.YOUR_DOMAIN/mcp"
+    }
+  ],
+  "tools": [
+    {
+      "name": "run_extraction_query",
+      "description": "Start a PubMed-driven extraction run from a free-text query. Returns a run_id; poll with get_run."
+    },
+    {
+      "name": "run_extraction_pdf",
+      "description": "Start an extraction run from a provided PDF URL or DOI. Returns a run_id; poll with get_run."
+    },
+    {
+      "name": "get_run",
+      "description": "Poll the status of an extraction run by run_id."
+    },
+    {
+      "name": "cancel_run",
+      "description": "Cancel a running or queued extraction run by run_id."
+    },
+    {
+      "name": "get_run_tsv",
+      "description": "Retrieve paginated TSV output for a completed extraction run."
+    },
+    {
+      "name": "get_records",
+      "description": "Retrieve structured record rows for a completed extraction run, with optional status filter."
+    },
+    {
+      "name": "get_export",
+      "description": "Download an exported TSV file by run_id (ownership-checked)."
+    },
+    {
+      "name": "list_datasets",
+      "description": "List the caller's extraction datasets."
+    },
+    {
+      "name": "get_dataset_records",
+      "description": "Retrieve all accepted records from a named dataset."
+    }
+  ]
+}

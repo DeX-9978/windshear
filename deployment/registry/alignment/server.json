@@ -1,0 +1,33 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "windshear-alignment",
+  "title": "Windshear Sequence Alignment",
+  "description": "Pairwise sequence alignment for mutation nomenclature mapping. Accepts inline FASTA references and structured mutation records; returns standardised residue positions and amino-acid changes. Requires a valid OAuth 2.1 access token.",
+  "version": "1.0.0",
+  "license": "MIT",
+  "homepage": "https://github.com/YOUR_ORG/windshear",
+  "remotes": [
+    {
+      "transportType": "streamable-http",
+      "url": "https://alignment.YOUR_DOMAIN/mcp"
+    }
+  ],
+  "tools": [
+    {
+      "name": "run_alignment",
+      "description": "Submit a batch alignment job. Accepts an alignment_template (inline FASTA references + field mapping) and a list of records. Returns a job_id; poll with get_alignment_result."
+    },
+    {
+      "name": "get_alignment_result",
+      "description": "Poll alignment job status and retrieve results when complete."
+    },
+    {
+      "name": "cancel_alignment",
+      "description": "Cancel a running or queued alignment job by job_id."
+    },
+    {
+      "name": "get_export",
+      "description": "Download an alignment output file (TSV or JSON) by artifact_id (ownership-checked)."
+    }
+  ]
+}
