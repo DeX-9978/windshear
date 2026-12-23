@@ -4,8 +4,8 @@ Standalone — no imports from app.*. Uses standard library only.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field as dataclass_field
-from pathlib import Path
 from typing import Any
 
 ALLOWED_ALIGNMENT_OUTPUT_FIELDS: tuple[str, ...] = (
@@ -55,33 +55,105 @@ class AlignmentFieldMapping:
         return cls(mutation=mutation.strip(), protein=protein.strip(), **optional)
 
 
-def _load_reference(value: Any, field_name: str) -> str:
-    """FASTA text, or a path to a FASTA file, loaded as text.
+# Amino acid IUPAC one-letter codes (20 standard + ambiguous/gap/stop).
+_AA_PATTERN = re.compile(r"^[ACDEFGHIKLMNPQRSTVWYBJOUXZacdefghiklmnpqrstvwybjouxz*\-?\s]+$")
 
-    A value that names an existing file is read from disk; anything else is
-    treated as inline FASTA text. This keeps small references inline while
-    letting callers point at large curated panels by path.
+# Limits applied before any alignment work begins.  Overridable at startup via
+# configure_fasta_limits() so the server can read these from MapperConfig.
+FASTA_MAX_BYTES: int = 512_000       # ~500 KB
+FASTA_MAX_SEQUENCES: int = 500
+
+
+def configure_fasta_limits(*, max_bytes: int, max_sequences: int) -> None:
+    """Update the module-level FASTA size/count limits from server config."""
+    global FASTA_MAX_BYTES, FASTA_MAX_SEQUENCES
+    FASTA_MAX_BYTES = max_bytes
+    FASTA_MAX_SEQUENCES = max_sequences
+
+
+def _validate_fasta(text: str, field_name: str) -> str:
+    """Validate inline FASTA text and return it stripped.
+
+    Enforces:
+    - Starts with '>' (inline text only — filesystem paths are rejected).
+    - Syntactically valid FASTA (each header followed by at least one sequence line).
+    - Sequence characters in the amino-acid IUPAC alphabet.
+    - Total byte size <= FASTA_MAX_BYTES.
+    - Sequence count <= FASTA_MAX_SEQUENCES.
+    """
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError(f"{field_name} is required")
+    text = text.strip()
+
+    if len(text.encode()) > FASTA_MAX_BYTES:
+        raise ValueError(
+            f"{field_name} exceeds the {FASTA_MAX_BYTES // 1024} KB size limit"
+        )
+
+    if not text.startswith(">"):
+        raise ValueError(
+            f"{field_name} must be inline FASTA text starting with '>'"
+        )
+
+    # Parse records: each block starts with a '>' header line.
+    seq_count = 0
+    has_seq = False
+
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(">"):
+            if seq_count > 0 and not has_seq:
+                raise ValueError(
+                    f"{field_name}: FASTA record #{seq_count} has no sequence lines"
+                )
+            seq_count += 1
+            if seq_count > FASTA_MAX_SEQUENCES:
+                raise ValueError(
+                    f"{field_name} exceeds the maximum of {FASTA_MAX_SEQUENCES} sequences"
+                )
+            current_seq_lines = []
+            has_seq = False
+        elif stripped:
+            if seq_count == 0:
+                raise ValueError(
+                    f"{field_name}: sequence data found before first '>' header"
+                )
+            if not _AA_PATTERN.match(stripped):
+                bad = next(
+                    (c for c in stripped if not re.match(r"[ACDEFGHIKLMNPQRSTVWYBJOUXZacdefghiklmnpqrstvwybjouxz*\-?]", c)),
+                    None,
+                )
+                raise ValueError(
+                    f"{field_name}: invalid amino acid character {bad!r} in record #{seq_count}"
+                )
+            has_seq = True
+
+    if seq_count == 0:
+        raise ValueError(f"{field_name}: no FASTA records found")
+    if not has_seq:
+        raise ValueError(f"{field_name}: FASTA record #{seq_count} has no sequence lines")
+
+    return text
+
+
+def _load_reference(value: Any, field_name: str) -> str:
+    """Accept and validate inline FASTA text only.
+
+    Filesystem path fallback has been removed: callers must supply inline FASTA
+    text beginning with '>'. Paths are rejected to prevent server-side file
+    disclosure when the server is exposed over HTTP.
     """
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{field_name} is required")
-    text = value.strip()
-    if text.startswith(">"):
-        return text
-    path = Path(text)
-    if path.is_file():
-        return path.read_text(encoding="utf-8")
-    raise ValueError(
-        f"{field_name} is neither FASTA text (must start with '>') nor an existing file: {text[:200]}"
-    )
+    return _validate_fasta(value.strip(), field_name)
 
 
 @dataclass
 class AlignmentReferences:
     """Reference sequences the extracted mutations are aligned against.
 
-    Each field holds FASTA text, or a path to a FASTA file on the same
-    filesystem as the MCP server (paths are resolved when the template is
-    loaded, so the mapper always works from text).
+    Each field holds validated inline FASTA text. Filesystem paths are not
+    accepted — callers must supply the FASTA content directly.
     """
 
     global_fasta: str

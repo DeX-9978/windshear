@@ -213,6 +213,28 @@ class MapperConfig:
     # --- behaviour -------------------------------------------------------
     log_level: str = "INFO"
 
+    # --- HTTP server -----------------------------------------------------
+    host: str = "127.0.0.1"
+    port: int = 8101
+
+    # --- OAuth / authentication ------------------------------------------
+    oauth_enabled: bool = False
+    oauth_issuer: str = ""
+    oauth_audience: str = ""
+    oauth_jwks_uri: str = ""
+    oauth_resource_server_url: str = ""
+
+    # --- FASTA input limits ---------------------------------------------
+    fasta_max_bytes: int = 512_000
+    fasta_max_sequences: int = 500
+
+    # --- alignment payload limits ----------------------------------------
+    max_records_per_call: int = 10_000
+
+    # --- concurrency limits ----------------------------------------------
+    max_concurrent_alignment_global: int = 4
+    max_concurrent_alignment_per_user: int = 2
+
     # ------------------------------------------------------------------
     @classmethod
     def load(cls, env_file: str | Path | None = None) -> "MapperConfig":
@@ -237,6 +259,18 @@ class MapperConfig:
             ncbi_use_cache=_env_bool("MAPPER_NCBI_CACHE", True),
             ncbi_offline=_env_bool("MAPPER_NCBI_OFFLINE", False),
             log_level=_env_str("MAPPER_LOG_LEVEL", "INFO") or "INFO",
+            host=_env_str("ALIGNMENT_HOST", "127.0.0.1") or "127.0.0.1",
+            port=_env_int("ALIGNMENT_PORT", 8101),
+            oauth_enabled=_env_bool("OAUTH_ENABLED", False),
+            oauth_issuer=_env_str("OAUTH_ISSUER") or "",
+            oauth_audience=_env_str("OAUTH_AUDIENCE") or "",
+            oauth_jwks_uri=_env_str("OAUTH_JWKS_URI") or "",
+            oauth_resource_server_url=_env_str("OAUTH_RESOURCE_SERVER_URL") or "",
+            fasta_max_bytes=_env_int("FASTA_MAX_BYTES", 512_000),
+            fasta_max_sequences=_env_int("FASTA_MAX_SEQUENCES", 500),
+            max_records_per_call=_env_int("ALIGNMENT_MAX_RECORDS", 10_000),
+            max_concurrent_alignment_global=_env_int("MAX_CONCURRENT_ALIGNMENT_GLOBAL", 4),
+            max_concurrent_alignment_per_user=_env_int("MAX_CONCURRENT_ALIGNMENT_PER_USER", 2),
         )
 
     # ------------------------------------------------------------------

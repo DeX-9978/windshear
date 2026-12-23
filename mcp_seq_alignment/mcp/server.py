@@ -1,10 +1,7 @@
 """Alignment MCP server — exposes the sequence-alignment mapper as MCP tools.
 
-Completely isolated from app.*. Accepts extracted records as a JSON list or as
-a path to a TSV file. Writes results to its own configured output directory.
-
-NOTE: If a tsv_path is provided before the extraction run has completed, the TSV
-may be incomplete. Callers should wait for extraction to complete before aligning.
+Completely isolated from app.*. Accepts extracted records as a JSON list.
+Writes results to its own configured output directory.
 """
 from __future__ import annotations
 
@@ -14,20 +11,79 @@ import logging
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
 from mcp.server.fastmcp import FastMCP
 
-from mcp_seq_alignment.mcp.template import AlignmentTemplate
+from mcp_seq_alignment.config import MapperConfig
+from mcp_seq_alignment.mcp.template import AlignmentTemplate, configure_fasta_limits
 from mcp_seq_alignment.models import ExtractedRecord
 
-mcp = FastMCP("windshear-alignment")
+# Load server config once at startup (host/port/auth for HTTP transport).
+_server_config = MapperConfig.load()
 
-# Job registry: job_id → {status, result, cancel_event}
-# Keyed by job_name so callers can use a meaningful id.
+# Apply configurable FASTA limits from server config.
+configure_fasta_limits(
+    max_bytes=_server_config.fasta_max_bytes,
+    max_sequences=_server_config.fasta_max_sequences,
+)
+
+
+def _build_auth(cfg: MapperConfig):
+    """Return (token_verifier, auth_settings) when OAuth is configured, else (None, None)."""
+    if not cfg.oauth_enabled or not cfg.oauth_issuer:
+        return None, None
+    from mcp.server.auth.settings import AuthSettings
+    from security.token_verifier import JWTTokenVerifier
+
+    jwks_uri = cfg.oauth_jwks_uri or f"{cfg.oauth_issuer.rstrip('/')}/.well-known/jwks.json"
+    verifier = JWTTokenVerifier(cfg.oauth_issuer, cfg.oauth_audience, jwks_uri)
+    auth = AuthSettings(
+        issuer_url=cfg.oauth_issuer,  # type: ignore[arg-type]
+        resource_server_url=cfg.oauth_resource_server_url or None,  # type: ignore[arg-type]
+        validate_token_resource=False,
+    )
+    return verifier, auth
+
+
+_token_verifier, _auth_settings = _build_auth(_server_config)
+
+from security.job_store import ConcurrencyGate
+
+# Job registry: job_id → {status, result, cancel_event, owner, created_at, started_at}
 _jobs: dict[str, dict[str, Any]] = {}
 _executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="alignment")
+
+_alignment_gate = ConcurrencyGate(
+    max_global=_server_config.max_concurrent_alignment_global,
+    max_per_user=_server_config.max_concurrent_alignment_per_user,
+)
+# Alignment jobs waiting for a slot: job_id → (extracted, input_rows, template, cancel_event)
+_pending_alignment_jobs: dict[str, tuple] = {}
+_pending_jobs_lock = threading.Lock()
+
+
+@asynccontextmanager
+async def _lifespan(server: FastMCP):  # type: ignore[type-arg]
+    yield
+    _executor.shutdown(wait=False)
+
+
+mcp = FastMCP(
+    "windshear-alignment",
+    host=_server_config.host,
+    port=_server_config.port,
+    token_verifier=_token_verifier,
+    auth=_auth_settings,
+    lifespan=_lifespan,
+)
 
 
 def _pick(data: dict, name: str) -> str | None:
@@ -136,6 +192,7 @@ def _run_mapper_sync(
     job_name: str,
     cancel_event: threading.Event,
     job_store: dict[str, Any] | None = None,
+    owner: str = "_local",
 ) -> dict[str, Any]:
     """Blocking mapper execution — always runs in a dedicated thread.
 
@@ -218,9 +275,17 @@ def _run_mapper_sync(
         results, summary = mapper.run(records, job_name, cancel_event=cancel_event)
         json_path, csv_path = write_all(config.output_dir, job_name, results, summary)
 
+        from security.artifacts import register_artifact
+
         cancelled = cancel_event.is_set()
         counts = dict(summary.counts) if summary is not None else {}
         mapped = sum(counts.get(s, 0) for s in ("resolved", "resolved_fallback"))
+
+        artifacts: dict[str, str] = {
+            "json": register_artifact(json_path, owner, name=f"{job_name}.json"),
+            "csv": register_artifact(csv_path, owner, name=f"{job_name}.csv"),
+        }
+
         result: dict[str, Any] = {
             "status": "cancelled" if cancelled else "completed",
             "mapped": mapped,
@@ -228,7 +293,7 @@ def _run_mapper_sync(
             "counts": counts,
             "output_fields": template.output_fields,
             "results": [r.to_dict() for r in results],
-            "output_files": {"json": str(json_path), "csv": str(csv_path)},
+            "artifact_ids": artifacts,
         }
 
         # Merge must run inside the thread so it is never skipped if the
@@ -238,7 +303,9 @@ def _run_mapper_sync(
             result["merged_records"] = merged
             merged_path = _write_merged_tsv(merged, config.output_dir, job_name)
             if merged_path:
-                result["output_files"]["merged_tsv"] = merged_path
+                result["artifact_ids"]["merged_tsv"] = register_artifact(
+                    merged_path, owner, name=f"{job_name}_merged.tsv"
+                )
 
         return result
     finally:
@@ -252,22 +319,34 @@ def _run_job(
     template: AlignmentTemplate,
     job_name: str,
     cancel_event: threading.Event,
+    owner: str = "_local",
 ) -> None:
-    """Thread target: runs the mapper and stores the result in _jobs."""
+    """Thread target: runs the mapper, stores the result, then dequeues the next job."""
+    _jobs[job_id]["started_at"] = _now_iso()
     try:
-        result = _run_mapper_sync(records, input_rows, template, job_name, cancel_event, job_store=_jobs[job_id])
+        result = _run_mapper_sync(records, input_rows, template, job_name, cancel_event, job_store=_jobs[job_id], owner=owner)
         _jobs[job_id]["status"] = result.get("status", "completed")
         _jobs[job_id]["result"] = result
+        _jobs[job_id]["completed_at"] = _now_iso()
     except Exception as exc:
         _jobs[job_id]["status"] = "failed"
         _jobs[job_id]["result"] = {"status": "failed", "error": str(exc)}
+        _jobs[job_id]["completed_at"] = _now_iso()
+    finally:
+        next_item = _alignment_gate.release(job_id)
+        if next_item:
+            next_id, _ = next_item
+            with _pending_jobs_lock:
+                args = _pending_alignment_jobs.pop(next_id, None)
+            if args is not None:
+                _jobs[next_id]["status"] = "running"
+                _executor.submit(_run_job, next_id, *args)
 
 
 @mcp.tool()
 async def run_alignment(
     alignment_template: dict[str, Any],
     records: list[dict[str, Any]] | None = None,
-    tsv_path: str | None = None,
     job_name: str | None = None,
 ) -> dict[str, Any]:
     """
@@ -278,36 +357,34 @@ async def run_alignment(
     timeout. Poll with get_alignment_result(job_id) until status is no longer
     "running". Cancel early with cancel_alignment(job_id).
 
-    Provide either:
-      - records: list of dicts from get_run or get_dataset_records
-      - tsv_path: path to the extraction output TSV on the same filesystem
+    Pass records as a list of dicts from get_run or get_dataset_records.
 
-    NOTE: If tsv_path is from an in-progress extraction run, the TSV may be
-    incomplete. Wait for extraction to complete before calling this tool.
-
-    references.global_fasta / references.subtype_fasta accept inline FASTA
-    text (starting with '>') or a path to a FASTA file on the same filesystem.
+    references.global_fasta / references.subtype_fasta must be inline FASTA
+    text (starting with '>') — filesystem paths are not accepted.
 
     alignment_template: {
       mapping: {mutation: <col>, protein: <col>, subtype?: <col>, ...},
-      references: {global_fasta: <fasta_text_or_path>, subtype_fasta?: <fasta_text_or_path>},
+      references: {global_fasta: <fasta_text>, subtype_fasta?: <fasta_text>},
       output_fields: [<field_name>, ...]
     }
     """
-    if records is None and tsv_path is None:
-        return {"error": "provide either records or tsv_path"}
+    from security.user import get_user_id
+
+    user_id = get_user_id()
+
+    if records is None:
+        return {"error": "records list is required"}
+
+    max_records = _server_config.max_records_per_call
+    if len(records) > max_records:
+        return {"error": f"records list exceeds maximum of {max_records} items per call ({len(records)} supplied)"}
 
     try:
         template = AlignmentTemplate.from_dict(alignment_template)
     except (ValueError, TypeError) as exc:
         return {"error": f"invalid alignment_template: {exc}"}
 
-    if tsv_path is not None:
-        rows, err = await asyncio.to_thread(_rows_from_tsv, tsv_path, template)
-        if err:
-            return {"error": err}
-    else:
-        rows = records or []
+    rows = records or []
 
     if not rows:
         return {"status": "skipped", "message": "no records provided"}
@@ -320,10 +397,33 @@ async def run_alignment(
 
     name = job_name or uuid.uuid4().hex[:12]
     cancel_event = threading.Event()
-    _jobs[name] = {"status": "running", "result": None, "cancel_event": cancel_event, "progress": {}}
+    created_at = _now_iso()
+    _jobs[name] = {
+        "status": "running",
+        "result": None,
+        "cancel_event": cancel_event,
+        "progress": {},
+        "owner": user_id,
+        "created_at": created_at,
+        "started_at": None,
+        "completed_at": None,
+    }
+
+    started, queue_pos = _alignment_gate.submit(name, user_id)
+    if not started:
+        _jobs[name]["status"] = "queued"
+        with _pending_jobs_lock:
+            _pending_alignment_jobs[name] = (extracted, list(rows), template, name, cancel_event, user_id)
+        return {
+            "job_id": name,
+            "status": "queued",
+            "queue_position": queue_pos,
+            "created_at": created_at,
+            "message": f"server is busy — your alignment is queued at position {queue_pos}",
+        }
 
     loop = asyncio.get_running_loop()
-    future = loop.run_in_executor(_executor, _run_job, name, extracted, list(rows), template, name, cancel_event)
+    future = loop.run_in_executor(_executor, _run_job, name, extracted, list(rows), template, name, cancel_event, user_id)
 
     def _log_executor_error(f: "asyncio.Future[None]") -> None:
         exc = f.exception() if not f.cancelled() else None
@@ -334,7 +434,7 @@ async def run_alignment(
 
     future.add_done_callback(_log_executor_error)
 
-    return {"job_id": name, "status": "running", "message": "alignment started — poll with get_alignment_result"}
+    return {"job_id": name, "status": "running", "created_at": created_at, "message": "alignment started — poll with get_alignment_result"}
 
 
 @mcp.tool()
@@ -344,21 +444,47 @@ async def get_alignment_result(job_id: str) -> dict[str, Any]:
 
     While running: {job_id, status: "running", progress: {groups_done, groups_total, records_total}}.
     When done: the full result dict (status, mapped, total, counts, results,
-    merged_records, output_files) — same shape as the old synchronous return value.
+    merged_records, artifact_ids) — same shape as the old synchronous return value.
     When failed: {status: "failed", error: "..."}.
     When unknown: {error: "no job found with id '...'"}.
     """
+    from security.user import get_user_id
+
+    user_id = get_user_id()
     job = _jobs.get(job_id)
-    if job is None:
+    if job is None or job.get("owner") != user_id:
         return {"error": f"no job found with id {job_id!r}"}
-    if job["status"] == "running":
-        response: dict[str, Any] = {"job_id": job_id, "status": "running"}
+
+    status = job["status"]
+    created_at = job.get("created_at")
+    started_at = job.get("started_at")
+
+    if status == "queued":
+        pos = _alignment_gate.queue_position(job_id)
+        return {
+            "job_id": job_id,
+            "status": "queued",
+            "queue_position": pos,
+            "created_at": created_at,
+        }
+
+    if status == "running":
+        response: dict[str, Any] = {
+            "job_id": job_id,
+            "status": "running",
+            "created_at": created_at,
+            "started_at": started_at,
+        }
         progress = job.get("progress")
         if progress:
             response["progress"] = progress
         return response
+
     result = dict(job["result"] or {})
     result["job_id"] = job_id
+    result["created_at"] = created_at
+    result["started_at"] = started_at
+    result["completed_at"] = job.get("completed_at")
     return result
 
 
@@ -371,11 +497,25 @@ async def cancel_alignment(job_id: str) -> dict[str, Any]:
     at the next safe point and writes partial results. Poll
     get_alignment_result(job_id) to confirm it has stopped.
     """
+    from security.user import get_user_id
+
+    user_id = get_user_id()
     job = _jobs.get(job_id)
-    if job is None:
+    if job is None or job.get("owner") != user_id:
         return {"error": f"no job found with id {job_id!r}"}
-    if job["status"] != "running":
-        return {"job_id": job_id, "status": job["status"], "message": "job is not running"}
+
+    status = job["status"]
+    if status == "queued":
+        if _alignment_gate.cancel_queued(job_id, user_id):
+            with _pending_jobs_lock:
+                _pending_alignment_jobs.pop(job_id, None)
+            job["status"] = "cancelled"
+            job["completed_at"] = _now_iso()
+            return {"job_id": job_id, "status": "cancelled", "was_queued": True}
+        return {"job_id": job_id, "status": status, "message": "job is no longer in queue"}
+
+    if status != "running":
+        return {"job_id": job_id, "status": status, "message": "job is not running"}
     cancel_event: threading.Event | None = job.get("cancel_event")
     if cancel_event is not None:
         cancel_event.set()
@@ -396,6 +536,35 @@ def validate_alignment_template(
 
 
 mcp.tool()(validate_alignment_template)
+
+
+@mcp.tool()
+async def get_export(artifact_id: str) -> dict[str, Any]:
+    """
+    Download an output file previously produced by run_alignment.
+
+    Returns {artifact_id, name, content} where content is the UTF-8 text of the
+    file. Returns an error dict if the artifact does not exist, is owned by
+    another user, or the file is no longer on disk.
+
+    artifact_ids are found in the artifact_ids dict returned by
+    get_alignment_result once the job has completed.
+    """
+    from security.artifacts import get_artifact_path
+    from security.user import get_user_id
+
+    user_id = get_user_id()
+    hit = get_artifact_path(artifact_id, user_id)
+    if hit is None:
+        return {"error": f"artifact {artifact_id!r} not found or not accessible"}
+    path, name = hit
+    if not path.exists():
+        return {"error": f"artifact file is no longer available: {name}"}
+    try:
+        content = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        return {"error": f"could not read artifact: {exc}"}
+    return {"artifact_id": artifact_id, "name": name, "content": content}
 
 
 @mcp.tool()

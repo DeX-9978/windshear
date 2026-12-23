@@ -8,9 +8,9 @@ from pathlib import Path
 def test_alignment_tools_registered():
     from mcp_seq_alignment.mcp.server import mcp
     tool_names = {t.name for t in mcp._tool_manager.list_tools()}
-    assert "run_alignment" in tool_names
-    assert "validate_alignment_template" in tool_names
-    assert "list_alignment_outputs" in tool_names
+    for name in ("run_alignment", "get_alignment_result", "cancel_alignment",
+                 "validate_alignment_template", "get_export", "list_alignment_outputs"):
+        assert name in tool_names, f"tool {name!r} not registered"
 
 
 def test_validate_alignment_template_ok():
@@ -72,25 +72,27 @@ def test_run_alignment_missing_tsv_column():
     assert result.get("status") in ("skipped", "failed", "error") or "error" in result
 
 
-def test_references_accept_fasta_path(tmp_path):
+def test_references_reject_file_path(tmp_path):
+    """Stage 3b: filesystem paths are no longer accepted — inline FASTA text only."""
+    import pytest
     from mcp_seq_alignment.mcp.template import AlignmentTemplate
     fasta = tmp_path / "refs.fasta"
     fasta.write_text(">ref\nMEKL\n", encoding="utf-8")
-    template = AlignmentTemplate.from_dict(
-        {
-            "mapping": {"mutation": "Mutation", "protein": "Protein"},
-            "references": {"global_fasta": str(fasta), "subtype_fasta": str(fasta)},
-            "output_fields": [],
-        }
-    )
-    assert template.references.global_fasta == ">ref\nMEKL\n"
-    assert template.references.subtype_fasta == ">ref\nMEKL\n"
+    with pytest.raises(ValueError, match="must be inline FASTA text"):
+        AlignmentTemplate.from_dict(
+            {
+                "mapping": {"mutation": "Mutation", "protein": "Protein"},
+                "references": {"global_fasta": str(fasta)},
+                "output_fields": [],
+            }
+        )
 
 
-def test_references_reject_missing_path():
+def test_references_reject_nonexistent_path():
+    """A non-existent path is also rejected (not treated as inline FASTA)."""
     import pytest
     from mcp_seq_alignment.mcp.template import AlignmentTemplate
-    with pytest.raises(ValueError, match="neither FASTA text"):
+    with pytest.raises(ValueError, match="must be inline FASTA text"):
         AlignmentTemplate.from_dict(
             {
                 "mapping": {"mutation": "Mutation", "protein": "Protein"},
