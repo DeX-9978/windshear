@@ -43,6 +43,7 @@ async def execute_run(state: RunState) -> None:
             context=state.context.model_dump(),
             dataset_name=state.dataset_name,
             max_papers=state.max_papers,
+            owner=getattr(state, "owner", "_local"),
         )
         await state.emitter.emit(
             "run", "start", f"run started ({state.input_type})", context={"goal": state.context.goal}

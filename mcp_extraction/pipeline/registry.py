@@ -27,13 +27,21 @@ class RunRegistry:
             evicted,
         )
 
-    def get(self, run_id: str) -> RunState | None:
-        return self._runs.get(run_id)
+    def get(self, run_id: str, owner: str | None = None) -> RunState | None:
+        state = self._runs.get(run_id)
+        if state is None:
+            return None
+        if owner is not None and state.owner != owner:
+            return None
+        return state
 
-    def cancel(self, run_id: str) -> bool:
+    def cancel(self, run_id: str, owner: str | None = None) -> bool:
         state = self._runs.get(run_id)
         if state is None:
             log.warning("cancel requested for unknown run=%s", run_id)
+            return False
+        if owner is not None and state.owner != owner:
+            log.warning("cancel refused: run=%s owner=%s caller=%s", run_id, state.owner, owner)
             return False
         state.request_cancel()
         log.info("cancel flag set run=%s", run_id)

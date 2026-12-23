@@ -85,6 +85,7 @@ def create_run_row(
     context: dict,
     dataset_name: str | None,
     max_papers: int | None = None,
+    owner: str = "_local",
 ) -> None:
     from mcp_extraction.models import now_iso
 
@@ -98,6 +99,7 @@ def create_run_row(
             "context": context,
             "dataset_name": dataset_name,
             "max_papers": max_papers,
+            "owner": owner,
             "created_at": now_iso(),
         },
     )

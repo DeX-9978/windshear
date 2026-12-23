@@ -105,6 +105,17 @@ class Settings:
         self.log_backup_count = _env_int("LOG_BACKUP_COUNT", 5)
         self.event_retention_days = _env_int("EVENT_RETENTION_DAYS", 30)
         self.unpaywall_email = os.environ.get("UNPAYWALL_EMAIL", "")
+        self.host = os.environ.get("EXTRACTION_HOST", "127.0.0.1")
+        self.port = _env_int("EXTRACTION_PORT", 8100)
+        # Concurrency limits — cap simultaneous runs to protect GPU memory
+        self.max_concurrent_runs_global = _env_int("MAX_CONCURRENT_RUNS_GLOBAL", 2)
+        self.max_concurrent_runs_per_user = _env_int("MAX_CONCURRENT_RUNS_PER_USER", 1)
+        # OAuth / authentication — leave OAUTH_ISSUER unset to disable auth
+        self.oauth_enabled = _env_bool("OAUTH_ENABLED", False)
+        self.oauth_issuer = os.environ.get("OAUTH_ISSUER", "")
+        self.oauth_audience = os.environ.get("OAUTH_AUDIENCE", "")
+        self.oauth_jwks_uri = os.environ.get("OAUTH_JWKS_URI", "")
+        self.oauth_resource_server_url = os.environ.get("OAUTH_RESOURCE_SERVER_URL", "")
 
     @property
     def llm_configured(self) -> bool:

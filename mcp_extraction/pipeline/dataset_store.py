@@ -61,7 +61,7 @@ def get_dataset(name: str) -> dict | None:
     return meta
 
 
-def create_dataset(payload: DatasetCreate) -> None:
+def create_dataset(payload: DatasetCreate, owner: str = "_local") -> None:
     if dataset_exists(payload.name):
         log.warning("dataset create rejected: %r already exists", payload.name)
         raise DatasetExistsError(payload.name)
@@ -70,6 +70,7 @@ def create_dataset(payload: DatasetCreate) -> None:
         "description": payload.description,
         "fields": [f.model_dump() for f in payload.fields],
         "metadata_fields": list(payload.metadata_fields),
+        "owner": owner,
         "created_at": now_iso(),
     }
     _write_meta(payload.name, meta)
@@ -86,7 +87,7 @@ def create_dataset(payload: DatasetCreate) -> None:
     )
 
 
-def list_datasets() -> list[dict]:
+def list_datasets(owner: str | None = None) -> list[dict]:
     ddir = filestore.datasets_dir()
     if not ddir.is_dir():
         return []
@@ -94,6 +95,10 @@ def list_datasets() -> list[dict]:
     for meta_path in sorted(ddir.glob("*.meta.json")):
         meta = filestore.read_json(meta_path)
         if meta is None:
+            continue
+        # Datasets without an owner field were created before auth; treat as _local.
+        meta_owner = meta.get("owner", "_local")
+        if owner is not None and meta_owner != owner:
             continue
         name = meta.get("name") or meta_path.name[: -len(".meta.json")]
         header, rows = filestore.read_tsv(filestore.dataset_tsv_path(name))

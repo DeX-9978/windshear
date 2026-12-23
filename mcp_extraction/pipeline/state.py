@@ -20,12 +20,14 @@ class RunState:
         dataset_name: str | None,
         log_prompts: bool,
         papers: list[Paper],
+        owner: str = "_local",
         settings_obj: Settings | None = None,
         client: LLMClient | None = None,
     ) -> None:
         from mcp_extraction.pipeline.events import EventEmitter
 
         self.run_id = run_id
+        self.owner = owner
         self.settings = settings_obj or settings
         self.client = client or LLMClient()
         self.emitter = EventEmitter(run_id)

@@ -15,7 +15,10 @@ import json
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from mcp_extraction.pipeline.state import RunState
 
 from mcp.server.fastmcp import FastMCP
 
@@ -26,6 +29,35 @@ from mcp_extraction.pdf_text import extract_text, validate_upload
 from mcp_extraction.pipeline import filestore, persistence
 from mcp_extraction.pipeline.filestore import escape_tsv
 from mcp_extraction.pipeline.registry import registry
+
+
+def _build_auth():
+    """Return (token_verifier, auth_settings) when OAuth is configured, else (None, None)."""
+    if not settings.oauth_enabled or not settings.oauth_issuer:
+        return None, None
+    from mcp.server.auth.settings import AuthSettings
+    from security.token_verifier import JWTTokenVerifier
+
+    jwks_uri = settings.oauth_jwks_uri or f"{settings.oauth_issuer.rstrip('/')}/.well-known/jwks.json"
+    verifier = JWTTokenVerifier(settings.oauth_issuer, settings.oauth_audience, jwks_uri)
+    auth = AuthSettings(
+        issuer_url=settings.oauth_issuer,  # type: ignore[arg-type]
+        resource_server_url=settings.oauth_resource_server_url or None,  # type: ignore[arg-type]
+        validate_token_resource=False,
+    )
+    return verifier, auth
+
+
+_token_verifier, _auth_settings = _build_auth()
+
+from security.job_store import ConcurrencyGate
+
+_extraction_gate = ConcurrencyGate(
+    max_global=settings.max_concurrent_runs_global,
+    max_per_user=settings.max_concurrent_runs_per_user,
+)
+# Runs that are queued but not yet started: run_id → RunState
+_pending_extraction_runs: dict[str, Any] = {}
 
 log = get_logger("mcp.extraction")
 
@@ -49,7 +81,33 @@ async def _lifespan(server):
     log.info("extraction MCP server stopped")
 
 
-mcp = FastMCP("windshear-extraction", lifespan=_lifespan)
+async def _run_extraction_with_gate(state: "RunState") -> None:
+    """Wrapper around execute_run that releases the gate slot when the run ends."""
+    from mcp_extraction.pipeline.orchestrator import execute_run
+
+    # Ensure the state is in the in-memory registry before execution begins.
+    # (For the initial submit path registry.register is called by the caller;
+    # for dequeued runs we register here, just before the run starts.)
+    registry.register(state)
+    try:
+        await execute_run(state)
+    finally:
+        next_item = _extraction_gate.release(state.run_id)
+        if next_item:
+            next_id, _ = next_item
+            next_state = _pending_extraction_runs.pop(next_id, None)
+            if next_state is not None:
+                asyncio.create_task(_run_extraction_with_gate(next_state))
+
+
+mcp = FastMCP(
+    "windshear-extraction",
+    host=settings.host,
+    port=settings.port,
+    token_verifier=_token_verifier,
+    auth=_auth_settings,
+    lifespan=_lifespan,
+)
 
 
 def _read_path(path: Path) -> str | None:
@@ -85,8 +143,10 @@ async def run_extraction_query(
     'completed', 'partial', 'failed', or 'cancelled'.
     """
     from mcp_extraction.domain.domains import detect, get_extraction_rules, get_knowledge
-    from mcp_extraction.pipeline.orchestrator import execute_run
     from mcp_extraction.pipeline.state import RunState
+    from security.user import get_user_id
+
+    user_id = get_user_id()
 
     try:
         req = RunRequest(query=query, context=context, dataset_name=dataset_name, log_prompts=log_prompts)
@@ -95,8 +155,11 @@ async def run_extraction_query(
 
     if dataset_name:
         from mcp_extraction.pipeline import dataset_store
-        if not dataset_store.dataset_exists(dataset_name):
+        ds_meta = await asyncio.to_thread(dataset_store.get_dataset, dataset_name)
+        if ds_meta is None:
             return {"error": f"unknown dataset {dataset_name!r}"}
+        if ds_meta.get("owner", "_local") != user_id:
+            return {"error": f"dataset {dataset_name!r} not found"}
 
     run_id = uuid.uuid4().hex[:12]
     state = RunState(
@@ -107,6 +170,7 @@ async def run_extraction_query(
         dataset_name=dataset_name,
         log_prompts=log_prompts,
         papers=[],
+        owner=user_id,
     )
     if max_papers is not None and max_papers > 0:
         state.max_papers = max_papers
@@ -114,13 +178,14 @@ async def run_extraction_query(
     state.domain = detect(goal_text)
     state.domain_knowledge = get_knowledge(state.domain)
     state.domain_extraction_rules = get_extraction_rules(state.domain)
-    registry.register(state)
-    asyncio.create_task(execute_run(state))
-    return {
-        "run_id": run_id,
-        "status": "pending",
-        "output_resource_uri": f"windshear://output/{run_id}",
-    }
+
+    started, queue_pos = _extraction_gate.submit(run_id, user_id)
+    if started:
+        asyncio.create_task(_run_extraction_with_gate(state))
+        return {"run_id": run_id, "status": "pending", "output_resource_uri": f"windshear://output/{run_id}"}
+    _pending_extraction_runs[run_id] = state
+    return {"run_id": run_id, "status": "queued", "queue_position": queue_pos,
+            "message": f"server is busy — your run is queued at position {queue_pos}"}
 
 
 @mcp.tool()
@@ -139,8 +204,10 @@ async def run_extraction_pdf(
     import base64
 
     from mcp_extraction.domain.domains import detect, get_extraction_rules, get_knowledge
-    from mcp_extraction.pipeline.orchestrator import execute_run
     from mcp_extraction.pipeline.state import RunState
+    from security.user import get_user_id
+
+    user_id = get_user_id()
 
     try:
         data = base64.b64decode(pdf_base64)
@@ -168,18 +235,20 @@ async def run_extraction_pdf(
         run_id, input_type="pdf", query=None,
         context=context_obj, dataset_name=dataset_name,
         log_prompts=log_prompts, papers=[paper],
+        owner=user_id,
     )
     goal_text = context_obj.goal + " " + " ".join(f.description for f in context_obj.fields)
     state.domain = detect(goal_text)
     state.domain_knowledge = get_knowledge(state.domain)
     state.domain_extraction_rules = get_extraction_rules(state.domain)
-    registry.register(state)
-    asyncio.create_task(execute_run(state))
-    return {
-        "run_id": run_id,
-        "status": "pending",
-        "output_resource_uri": f"windshear://output/{run_id}",
-    }
+
+    started, queue_pos = _extraction_gate.submit(run_id, user_id)
+    if started:
+        asyncio.create_task(_run_extraction_with_gate(state))
+        return {"run_id": run_id, "status": "pending", "output_resource_uri": f"windshear://output/{run_id}"}
+    _pending_extraction_runs[run_id] = state
+    return {"run_id": run_id, "status": "queued", "queue_position": queue_pos,
+            "message": f"server is busy — your run is queued at position {queue_pos}"}
 
 
 _TERMINAL_STATUSES = {"completed", "partial", "failed", "cancelled"}
@@ -199,6 +268,7 @@ async def get_run(run_id: str, limit: int = 200, offset: int = 0) -> dict[str, A
       poll with no records returned.
     - offset: starting index for pagination. When has_more is true, call again with
       offset += limit to retrieve the next page.
+    - queue_position: set when status is 'queued'; 1-based position in the waiting queue.
 
     ALWAYS report results in exactly this two-part format (no more, no less):
 
@@ -223,7 +293,22 @@ async def get_run(run_id: str, limit: int = 200, offset: int = 0) -> dict[str, A
     'failed', or 'cancelled'. When has_more is true, call get_records with
     increasing offset to retrieve remaining records.
     """
-    state = registry.get(run_id)
+    from security.user import get_user_id
+
+    user_id = get_user_id()
+
+    # Queued runs are not yet in the registry.
+    pending_state = _pending_extraction_runs.get(run_id)
+    if pending_state is not None and pending_state.owner == user_id:
+        pos = _extraction_gate.queue_position(run_id)
+        return {
+            "run_id": run_id,
+            "status": "queued",
+            "queue_position": pos,
+            "message": f"run is queued at position {pos} — waiting for a free slot",
+        }
+
+    state = registry.get(run_id, owner=user_id)
     if state is not None:
         field_names = [f.name for f in state.context.fields]
         total = persistence.count_clean_records(run_id)
@@ -251,7 +336,7 @@ async def get_run(run_id: str, limit: int = 200, offset: int = 0) -> dict[str, A
         return result
 
     run_row = await asyncio.to_thread(persistence.get_run_row, run_id)
-    if run_row is None:
+    if run_row is None or run_row.get("owner", "_local") != user_id:
         return {"error": f"run {run_id} not found"}
 
     run_row = await asyncio.to_thread(persistence.infer_run_status, run_id, run_row)
@@ -301,7 +386,10 @@ async def get_records(run_id: str, offset: int = 0, limit: int = 200) -> dict[st
     Returns {error} if the run is still in progress or not found.
     Call repeatedly with offset += limit until has_more is false to retrieve all records.
     """
-    state = registry.get(run_id)
+    from security.user import get_user_id
+
+    user_id = get_user_id()
+    state = registry.get(run_id, owner=user_id)
     if state is not None:
         status = state.result.status.value
         if status not in _TERMINAL_STATUSES:
@@ -321,7 +409,7 @@ async def get_records(run_id: str, offset: int = 0, limit: int = 200) -> dict[st
         }
 
     run_row = await asyncio.to_thread(persistence.get_run_row, run_id)
-    if run_row is None:
+    if run_row is None or run_row.get("owner", "_local") != user_id:
         return {"error": f"run {run_id} not found"}
 
     run_row = await asyncio.to_thread(persistence.infer_run_status, run_id, run_row)
@@ -357,10 +445,16 @@ async def get_records(run_id: str, offset: int = 0, limit: int = 200) -> dict[st
 @mcp.tool()
 async def get_run_events(run_id: str, since: int = 0) -> dict[str, Any]:
     """Get ordered pipeline progress events. Use `since` to poll incrementally."""
-    state = registry.get(run_id)
+    from security.user import get_user_id
+
+    user_id = get_user_id()
+    state = registry.get(run_id, owner=user_id)
     if state is not None:
         events = [e for e in state.emitter.snapshot() if (e.id or 0) > since]
         return {"run_id": run_id, "events": [e.model_dump() for e in events]}
+    run_row = await asyncio.to_thread(persistence.get_run_row, run_id)
+    if run_row is None or run_row.get("owner", "_local") != user_id:
+        return {"run_id": run_id, "events": []}
     rows = await asyncio.to_thread(persistence.get_event_rows, run_id, since)
     for row in rows:
         row["paper_id"] = row.pop("paper_external_id", None)
@@ -369,11 +463,22 @@ async def get_run_events(run_id: str, since: int = 0) -> dict[str, Any]:
 
 @mcp.tool()
 async def cancel_run(run_id: str) -> dict[str, Any]:
-    """Request cooperative cancellation of an in-progress run."""
-    state = registry.get(run_id)
+    """Request cooperative cancellation of an in-progress or queued run."""
+    from security.user import get_user_id
+
+    user_id = get_user_id()
+
+    # Handle queued (not yet started) runs.
+    pending_state = _pending_extraction_runs.get(run_id)
+    if pending_state is not None and pending_state.owner == user_id:
+        if _extraction_gate.cancel_queued(run_id, user_id):
+            _pending_extraction_runs.pop(run_id, None)
+            return {"run_id": run_id, "cancelled": True, "was_queued": True}
+
+    state = registry.get(run_id, owner=user_id)
     if state is None:
         return {"error": f"run {run_id} not found or already finished"}
-    registry.cancel(run_id)
+    registry.cancel(run_id, owner=user_id)
     return {"run_id": run_id, "cancelled": True}
 
 
@@ -389,16 +494,23 @@ async def create_dataset(
     """
     from mcp_extraction.models import DatasetCreate
     from mcp_extraction.pipeline import dataset_store
+    from security.user import get_user_id
+
+    user_id = get_user_id()
 
     try:
         req = DatasetCreate(name=name, description=description, fields=fields)
     except Exception as exc:
         return {"error": str(exc)}
 
-    if await asyncio.to_thread(dataset_store.dataset_exists, name):
+    existing = await asyncio.to_thread(dataset_store.get_dataset, name)
+    if existing is not None:
+        # Treat a name owned by another user as "not found" to avoid enumeration.
+        if existing.get("owner", "_local") != user_id:
+            return {"error": f"dataset {name!r} already exists"}
         return {"error": f"dataset {name!r} already exists"}
 
-    await asyncio.to_thread(dataset_store.create_dataset, req)
+    await asyncio.to_thread(dataset_store.create_dataset, req, user_id)
     return {"name": name, "created": True}
 
 
@@ -406,7 +518,10 @@ async def create_dataset(
 async def list_datasets() -> dict[str, Any]:
     """List registered datasets."""
     from mcp_extraction.pipeline import dataset_store
-    datasets = await asyncio.to_thread(dataset_store.list_datasets)
+    from security.user import get_user_id
+
+    user_id = get_user_id()
+    datasets = await asyncio.to_thread(dataset_store.list_datasets, user_id)
     return {"datasets": datasets}
 
 
@@ -421,7 +536,11 @@ async def get_dataset_records(
     Returns {name, count, records: [{external_id, title, year, doi, <fields...>}]}.
     """
     from mcp_extraction.pipeline import dataset_store
-    if not await asyncio.to_thread(dataset_store.dataset_exists, name):
+    from security.user import get_user_id
+
+    user_id = get_user_id()
+    meta = await asyncio.to_thread(dataset_store.get_dataset, name)
+    if meta is None or meta.get("owner", "_local") != user_id:
         return {"error": f"dataset {name!r} not found"}
     count, records = await asyncio.to_thread(dataset_store.get_records, name, limit, offset)
     return {"name": name, "count": count, "records": records, "disclaimer": EXTRACTION_DISCLAIMER}
@@ -454,7 +573,10 @@ async def get_run_tsv(run_id: str, offset: int = 0, limit: int = 0) -> dict[str,
     is true, call again with offset += limit to get the next page.
     Poll until status is not 'pending' or 'running'.
     """
-    state = registry.get(run_id)
+    from security.user import get_user_id
+
+    user_id = get_user_id()
+    state = registry.get(run_id, owner=user_id)
     if state is not None:
         field_names = [f.name for f in state.context.fields]
         total = persistence.count_clean_records(run_id)
@@ -475,7 +597,7 @@ async def get_run_tsv(run_id: str, offset: int = 0, limit: int = 0) -> dict[str,
         }
 
     run_row = await asyncio.to_thread(persistence.get_run_row, run_id)
-    if run_row is None:
+    if run_row is None or run_row.get("owner", "_local") != user_id:
         return {"error": f"run {run_id} not found"}
 
     run_row = await asyncio.to_thread(persistence.infer_run_status, run_id, run_row)
@@ -506,6 +628,56 @@ async def get_run_tsv(run_id: str, offset: int = 0, limit: int = 0) -> dict[str,
         "has_more": has_more,
         "tsv": _records_to_tsv(records, field_names),
         "disclaimer": EXTRACTION_DISCLAIMER,
+    }
+
+
+@mcp.tool()
+async def get_export(run_id: str) -> dict[str, Any]:
+    """
+    Download the TSV export for a completed extraction run.
+
+    Returns {run_id, name, content} where content is the full TSV text.
+    Returns an error dict if the run is not found, not yet complete, or the
+    file is no longer on disk.
+    """
+    from security.user import get_user_id
+
+    user_id = get_user_id()
+
+    state = registry.get(run_id, owner=user_id)
+    if state is not None:
+        status = state.result.status.value
+        if status not in _TERMINAL_STATUSES:
+            return {"error": f"run {run_id} is not yet complete (status: {status})"}
+        field_names = [f.name for f in state.context.fields]
+        records = persistence.get_clean_records(run_id, field_names)
+        return {
+            "run_id": run_id,
+            "name": f"{run_id}.tsv",
+            "content": _records_to_tsv(records, field_names),
+        }
+
+    run_row = await asyncio.to_thread(persistence.get_run_row, run_id)
+    if run_row is None or run_row.get("owner", "_local") != user_id:
+        return {"error": f"run {run_id} not found"}
+
+    run_row = await asyncio.to_thread(persistence.infer_run_status, run_id, run_row)
+    status = run_row.get("status")
+    if status not in _TERMINAL_STATUSES:
+        return {"error": f"run {run_id} is not yet complete (status: {status})"}
+
+    context_data = run_row.get("context") or {}
+    if isinstance(context_data, str):
+        try:
+            context_data = json.loads(context_data)
+        except Exception:
+            context_data = {}
+    field_names = [f["name"] for f in context_data.get("fields", [])]
+    records = await asyncio.to_thread(persistence.get_clean_records, run_id, field_names)
+    return {
+        "run_id": run_id,
+        "name": f"{run_id}.tsv",
+        "content": _records_to_tsv(records, field_names),
     }
 
 

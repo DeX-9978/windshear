@@ -11,8 +11,9 @@ def test_extraction_tools_registered():
     from mcp_extraction.mcp.extraction import mcp
     tool_names = {t.name for t in mcp._tool_manager.list_tools()}
     for name in ("run_extraction_query", "run_extraction_pdf", "get_run",
-                 "get_run_events", "cancel_run", "create_dataset",
-                 "list_datasets", "get_dataset_records"):
+                 "get_records", "get_run_tsv", "get_run_events", "cancel_run",
+                 "create_dataset", "list_datasets", "get_dataset_records",
+                 "get_export"):
         assert name in tool_names, f"tool {name!r} not registered"
 
 
